@@ -1,52 +1,71 @@
-Copyright (c) 2026 ZCZ.Fine. All rights reserved.
-
 CftunFun — Cloudflare Tunnel 桌面工具
+Copyright (c) 2026 ZCZ.Fine
 
-本软件及其源代码的著作权归 ZCZ.Fine 所有。
+===============================================================================
+双许可（Dual Licensing）
+===============================================================================
 
-在未取得著作权人事先书面许可的情况下，任何人不得：
-  1. 分发、发布、公开展示或以任何方式向第三方提供本软件（或其衍生作品）的
-     源代码或二进制形式；
-  2. 修改本软件并对外分发修改后的版本；
-  3. 将本软件用于商业目的。
+本项目采用双许可模式，你可以根据需要选择其中一种：
 
-允许的操作仅限于：
-  - 为个人学习、研究或评估目的阅读本仓库公开的源代码；
-  - 从本仓库的 Releases 页面下载并使用官方构建的二进制文件。
-
-本软件按「现状」提供，不附带任何明示或暗示的担保，包括但不限于对适销性、
-特定用途适用性及不侵权的担保。在任何情况下，著作权人均不对因使用本软件
-而产生的任何索赔、损害或其他责任负责。
-
-如需获得上述以外的授权（包括但不限于商业使用、二次分发或衍生开发），
-请与著作权人联系取得书面许可。
+  选项 A — 开源使用（AGPL-3.0）
+  选项 B — 商业授权
 
 ---------------------------------------------------------------------------
-Copyright (c) 2026 ZCZ.Fine. All rights reserved.
+选项 A：GNU Affero General Public License v3.0（AGPL-3.0）
+---------------------------------------------------------------------------
 
-CftunFun — Cloudflare Tunnel desktop tool.
+本程序是自由软件：你可以依据自由软件基金会发布的 GNU Affero 通用公共许可证
+第 3 版（或你选择的任何更新版本）条款，再分发和/或修改本程序。
 
-The copyright in this software and its source code is owned by ZCZ.Fine.
+本程序分发时希望它有用，但不提供任何担保，甚至不提供适销性或特定用途适用性
+的默示担保。详见 GNU Affero 通用公共许可证。
 
-Without prior written permission from the copyright holder, no person may:
-  1. distribute, publish, publicly display, or otherwise make available this
-     software (or derivative works) in source or binary form to any third party;
-  2. modify this software and distribute the modified version;
-  3. use this software for commercial purposes.
+你应该已随本程序收到 GNU Affero 通用公共许可证副本；如果没有，请访问
+<https://www.gnu.org/licenses/agpl-3.0.html>。
 
-Permitted uses are limited to:
-  - reading the publicly available source code for personal study, research,
-    or evaluation purposes;
-  - downloading and using the official binaries published on this repository's
-    Releases page.
+AGPL-3.0 的核心义务（摘要，不具法律效力，以许可证全文为准）：
+  * 你可以自由使用、修改、分发本软件。
+  * 若你分发本软件或其衍生作品，必须以 AGPL-3.0 公开完整对应源代码。
+  * 若你通过网络向用户提供本软件的功能（SaaS 场景），同样必须向这些用户
+    提供完整对应源代码。
+  * 不得附加额外限制条款。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING
-FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
-IN THE SOFTWARE.
+---------------------------------------------------------------------------
+选项 B：商业授权（Commercial License）
+---------------------------------------------------------------------------
 
-For any authorization beyond the above (including commercial use, redistribution,
-or derivative development), please contact the copyright holder for a written
-license.
+如果你的使用场景无法满足 AGPL-3.0 的开源义务，例如：
+
+  * 在闭源商业产品中集成或分发本软件；
+  * 以 SaaS 形式提供本软件功能但不愿公开源代码；
+  * 需要定制开发、技术支持或 SLA 保障；
+  * 需要以非 AGPL 条款进行二次分发；
+
+则必须取得著作权人 ZCZ.Fine 的书面商业授权。
+
+商业授权咨询与申请请联系：<https://github.com/CaizheZhou/CloudflareTunnel-Fun/issues>
+（请注明「商业授权申请」，并说明使用场景、部署方式与预期规模）
+
+商业授权条款以双方另行签署的书面协议为准。
+
+===============================================================================
+English Summary (non-binding; the AGPL-3.0 text governs Option A)
+===============================================================================
+
+CftunFun is dual-licensed:
+
+  Option A — GNU Affero General Public License v3.0 (AGPL-3.0)
+    You may use, modify and distribute this software under the terms of the
+    AGPL-3.0. If you distribute modified versions, or make the software's
+    functionality available to users over a network, you must release the
+    complete corresponding source code under the AGPL-3.0.
+
+  Option B — Commercial License
+    If you cannot comply with the AGPL-3.0 (e.g. embedding in a closed-source
+    product, or offering it as a service without publishing source), you must
+    obtain a written commercial license from the copyright holder.
+
+    Contact: https://github.com/CaizheZhou/CloudflareTunnel-Fun/issues
+    (tag your request with "commercial license")
+
+Full AGPL-3.0 text: https://www.gnu.org/licenses/agpl-3.0.html

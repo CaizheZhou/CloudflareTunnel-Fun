@@ -271,6 +271,90 @@ class TestAppSettings(unittest.TestCase):
             data = _json.loads(path.read_text(encoding="utf-8"))
             self.assertNotIn("evil_key", data)
 
+    def test_default_port_coercion(self):
+        from cftunfun.core.app_settings import AppSettings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            settings = AppSettings(path)
+            self.assertEqual(settings.get("default_port"), 8088)
+            settings.set("default_port", 9000)
+            self.assertEqual(AppSettings(path).get("default_port"), 9000)
+            # 越界值回退默认
+            settings.set("default_port", 99999)
+            self.assertEqual(AppSettings(path).get("default_port"), 8088)
+            # 非数字回退默认
+            settings.set("default_port", "abc")
+            self.assertEqual(AppSettings(path).get("default_port"), 8088)
+
+    def test_corrupted_port_type_falls_back(self):
+        from cftunfun.core.app_settings import AppSettings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text('{"default_port": "not-a-number"}', encoding="utf-8")
+            self.assertEqual(AppSettings(path).get("default_port"), 8088)
+
+
+class TestPortProbe(unittest.TestCase):
+    def test_closed_port_reports_not_listening(self):
+        import socket
+
+        from cftunfun.core.port_probe import probe_local_port
+
+        # 绑定后立即释放，拿到一个当前无人监听的端口
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        result = probe_local_port(port, timeout=0.5)
+        self.assertFalse(result.listening)
+        self.assertTrue(result.detail)
+
+    def test_open_port_reports_listening(self):
+        import socket
+        import threading
+
+        from cftunfun.core.port_probe import probe_local_port
+
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        stop = threading.Event()
+
+        def serve():
+            server.settimeout(0.3)
+            while not stop.is_set():
+                try:
+                    conn, _ = server.accept()
+                    conn.close()
+                    return
+                except OSError:
+                    pass
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            result = probe_local_port(port, timeout=1.0)
+            self.assertTrue(result.listening, result.detail)
+        finally:
+            stop.set()
+            thread.join(timeout=2)
+            server.close()
+
+
+class TestSingleInstanceLockPath(unittest.TestCase):
+    def test_lock_path_is_fixed_not_tempdir(self):
+        """回归：PyInstaller 单文件会改写 TMP，锁路径不能落在临时目录。"""
+        import tempfile
+
+        from cftunfun.core.single_instance import lock_path
+
+        path = lock_path()
+        self.assertTrue(str(path).endswith(".lock"))
+        self.assertIn(".cftunfun", str(path))
+        self.assertNotEqual(Path(path).parent, Path(tempfile.gettempdir()))
+
 
 if __name__ == "__main__":
     unittest.main()

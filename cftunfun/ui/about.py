@@ -10,7 +10,7 @@ from qfluentwidgets import BodyLabel, CaptionLabel, MessageBox, StrongBodyLabel,
 from .. import __version__
 
 AUTHOR = "ZCZ.Fine"
-COPYRIGHT = "Copyright © 2026 ZCZ.Fine. All rights reserved."
+COPYRIGHT = "Copyright © 2026 ZCZ.Fine."
 
 
 def about_dialog(parent: QWidget | None = None) -> None:
@@ -41,6 +41,7 @@ def about_dialog(parent: QWidget | None = None) -> None:
 
     layout.addWidget(StrongBodyLabel(f"作者：{AUTHOR}", container))
     layout.addWidget(BodyLabel(COPYRIGHT, container))
+    layout.addWidget(BodyLabel("开源许可：AGPL-3.0 · 商业使用需取得商业授权", container))
     layout.addWidget(CaptionLabel("基于 PySide6 6.12 + PySide6-Fluent-Widgets 1.11 构建", container))
     box.vBoxLayout.insertWidget(1, container)
     box.vBoxLayout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)

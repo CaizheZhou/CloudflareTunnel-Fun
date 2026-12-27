@@ -77,6 +77,11 @@ class TunnelManagerTab(QWidget):
         self.refresh_btn.setFixedHeight(36)
         self.refresh_btn.clicked.connect(self._refresh)
         bar.addWidget(self.refresh_btn)
+        self.export_btn = PushButton(FluentIcon.SAVE, "导出本地记录", self)
+        self.export_btn.setFixedHeight(36)
+        self.export_btn.setToolTip("把本工具保存的隧道记录导出为 CSV（便于备份与核查）")
+        self.export_btn.clicked.connect(self._export_local)
+        bar.addWidget(self.export_btn)
         self.delete_name_edit = LineEdit(self)
         self.delete_name_edit.setPlaceholderText("输入或选择要删除的隧道名称")
         self.delete_name_edit.setFixedHeight(36)
@@ -127,7 +132,11 @@ class TunnelManagerTab(QWidget):
         self.copy_domain_btn.setFixedHeight(32)
         self.copy_cname_btn = PushButton(FluentIcon.CLOUD, "复制 CNAME 目标", self)
         self.copy_cname_btn.setFixedHeight(32)
-        for button in (self.copy_uuid_btn, self.copy_domain_btn, self.copy_cname_btn):
+        self.dns_check_btn = PushButton(FluentIcon.SYNC, "检测域名解析", self)
+        self.dns_check_btn.setFixedHeight(32)
+        self.dns_check_btn.setToolTip("解析该域名，确认是否已指向 Cloudflare")
+        self.dns_check_btn.clicked.connect(self._check_dns)
+        for button in (self.copy_uuid_btn, self.copy_domain_btn, self.copy_cname_btn, self.dns_check_btn):
             detail_actions.addWidget(button)
         detail_actions.addStretch(1)
         detail_card.body.addLayout(detail_actions)
@@ -183,6 +192,69 @@ class TunnelManagerTab(QWidget):
             return
         QGuiApplication.clipboard().setText(value)
         notify_success(self, f"已复制{title}", value)
+
+    def _check_dns(self) -> None:
+        domain = self.detail_labels["domain"].text()
+        if domain in ("", "—"):
+            notify_warning(self, "无域名可检测", "请先点选一条本地隧道记录")
+            return
+        import socket
+
+        try:
+            addresses = sorted({info[4][0] for info in socket.getaddrinfo(domain, None)})
+        except socket.gaierror as exc:
+            self.ctx.log_bus.warn(f"域名 {domain} 解析失败：{exc}")
+            notify_error(self, "解析失败", f"{domain} 当前无法解析（DNS 可能尚未生效或未配置）")
+            return
+        except OSError as exc:
+            notify_error(self, "解析失败", str(exc))
+            return
+        # Cloudflare 代理地址落在 104.x / 172.67.x / 188.114.x 等网段
+        cf_like = any(a.startswith(("104.", "172.67.", "172.64.", "188.114.", "162.159.")) for a in addresses)
+        self.ctx.log_bus.info(f"域名 {domain} 解析为 {', '.join(addresses)}")
+        if cf_like:
+            notify_success(self, "解析正常", f"{domain} → {', '.join(addresses)}（Cloudflare 网段）")
+        else:
+            notify_warning(
+                self,
+                "解析结果非 Cloudflare 网段",
+                f"{domain} → {', '.join(addresses)}；若为 DNS 缓存或非代理模式属正常，否则检查 CNAME 是否已生效",
+            )
+
+    def _export_local(self) -> None:
+        from datetime import datetime
+
+        from PySide6.QtWidgets import QFileDialog
+
+        try:
+            records = self.ctx.services.manager.local_records()
+        except Exception as exc:
+            notify_error(self, "读取失败", str(exc))
+            return
+        if not records:
+            notify_info(self, "暂无本地记录", "先创建命名隧道后再导出")
+            return
+        default = f"cftunfun-tunnels-{datetime.now():%Y%m%d-%H%M%S}.csv"
+        path, _ = QFileDialog.getSaveFileName(self, "导出本地隧道记录", default, "CSV 文件 (*.csv)")
+        if not path:
+            return
+        import csv
+
+        try:
+            with open(path, "w", encoding="utf-8-sig", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["隧道名", "UUID", "域名", "本地端口", "Zone ID", "CNAME 目标", "系统服务", "创建时间"])
+                for r in records:
+                    writer.writerow([
+                        r.name, r.uuid, r.domain, r.local_port,
+                        r.zone_id, r.cname_target or r.cf_target,
+                        "是" if r.service_installed else "否", r.created_at,
+                    ])
+        except OSError as exc:
+            notify_error(self, "导出失败", str(exc))
+            return
+        notify_success(self, "已导出", path)
+        self.ctx.log_bus.info(f"本地隧道记录已导出：{path}")
 
     def _render_local(self) -> None:
         try:

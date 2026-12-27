@@ -6,6 +6,7 @@ import threading
 import time
 from typing import Callable
 
+from ..core.port_probe import probe_local_port
 from ..core.validators import extract_quick_url, validate_host_header, validate_port
 from ..infra.process_runner import ManagedProcess, ProcessError
 from .context import AppContext
@@ -26,6 +27,13 @@ class QuickTunnelService:
         host = validate_host_header(host_value)
         binary = self.ctx.require_binary()
         self.ctx.cli.ensure_capabilities(self.ctx.binary_status, require_host_header=bool(host))
+        # 启动前预检本地端口：无监听时提前给出可读提示，而不是等 cloudflared 超时
+        if self.ctx.settings.get("check_port_before_start"):
+            probe = probe_local_port(port)
+            if probe.listening:
+                self.ctx.log_bus.info(f"端口预检通过：{probe.detail}")
+            else:
+                self.ctx.log_bus.warn(f"端口预检未通过：{probe.detail}；仍按用户操作继续启动")
         args = self.ctx.cli.quick_tunnel_args(port, host)
         self.ctx.log_bus.info(f"启动快速隧道 → 本地端口 {port}" + (f"，Host 头 {host}" if host else ""))
 

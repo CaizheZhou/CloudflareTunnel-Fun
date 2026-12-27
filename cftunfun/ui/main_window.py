@@ -1,4 +1,4 @@
-"""主窗口：Win11 Fluent 导航 + 4 功能页 + 常驻底部状态/日志区。"""
+"""主窗口：Win11 Fluent 导航 + 5 功能页 + 常驻底部状态/日志区。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from .about import app_icon
 from .about_tab import AboutTab
 from .common import ACCENT, notify_error
 from .log_panel import BottomPanel
+from .settings_tab import SettingsTab
 from .signals import AppSignals
 from .tabs.account_tab import AccountTab
 from .tabs.named_tunnel_tab import NamedTunnelTab
@@ -23,9 +24,10 @@ from .tray import TrayManager
 
 
 class MainWindow(FluentWindow):
-    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+    def __init__(self, ctx: AppContext, instance=None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
+        self.instance = instance
         self.signals = AppSignals(self)
         self.controller = OperationController(ctx, self)
         self._force_exit = False
@@ -43,20 +45,23 @@ class MainWindow(FluentWindow):
         self.named_tab = NamedTunnelTab(ctx, self.controller, self.signals, self)
         self.account_tab = AccountTab(ctx, self.controller, self.signals, self)
         self.manager_tab = TunnelManagerTab(ctx, self.controller, self.signals, self)
+        self.settings_tab = SettingsTab(ctx, self.controller, self.signals, self)
         self.about_tab = AboutTab(ctx, self.controller, self.signals, self)
 
-        for tab in (self.quick_tab, self.named_tab, self.account_tab, self.manager_tab, self.about_tab):
+        for tab in (self.quick_tab, self.named_tab, self.account_tab, self.manager_tab, self.settings_tab, self.about_tab):
             self._wrap_scrollable(tab)
 
         self.addSubInterface(self.quick_tab, FluentIcon.CLOUD, "快速隧道")
         self.addSubInterface(self.named_tab, FluentIcon.LINK, "命名隧道与域名绑定")
         self.addSubInterface(self.account_tab, FluentIcon.CERTIFICATE, "账号与凭据")
         self.addSubInterface(self.manager_tab, FluentIcon.FOLDER, "隧道管理")
-        self.addSubInterface(self.about_tab, FluentIcon.INFO, "关于与设置")
+        self.addSubInterface(self.settings_tab, FluentIcon.SETTING, "设置")
+        self.addSubInterface(self.about_tab, FluentIcon.INFO, "关于")
         self.navigationInterface.expand(useAni=False)
 
         self.bottom_panel = BottomPanel(ctx, self.controller, self)
         self.bottom_panel.about_btn.clicked.connect(lambda: self.switchTo(self.about_tab))
+        self.bottom_panel.settings_btn.clicked.connect(lambda: self.switchTo(self.settings_tab))
         central = QWidget(self)
         central.setObjectName("centralContainer")
         vbox = QVBoxLayout(central)
@@ -76,7 +81,18 @@ class MainWindow(FluentWindow):
             lambda title, content: self.tray.notify(title, content, QSystemTrayIcon.MessageIcon.Information)
         )
 
+        # 第二个实例启动时唤起本窗口（单实例通道）
+        if instance is not None:
+            instance.activation_requested.connect(self._on_activation_requested)
+
         QTimer.singleShot(0, self._startup_detect)
+
+    def _on_activation_requested(self) -> None:
+        """已有实例被再次启动：把窗口提到前台。"""
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.tray.notify("CftunFun 已在运行", "已将已打开的窗口切换到前台。", QSystemTrayIcon.MessageIcon.Information)
 
     def _apply_screen_fit(self) -> None:
         """按当前屏幕可用区域与 DPI 缩放自适应窗口尺寸并居中，避免高分屏下被裁切。"""

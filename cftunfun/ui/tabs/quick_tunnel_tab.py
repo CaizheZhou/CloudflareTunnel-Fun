@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QFont, QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
@@ -22,6 +22,7 @@ from qfluentwidgets import (
 )
 
 from ...core.models import OpState
+from ...core.port_probe import probe_local_port
 from ...core.validators import validate_host_header, validate_port
 from ..common import ACCENT, SUCCESS, WARNING, PageHeader, SectionCard, StatusPill, notify_error, notify_info, notify_success, notify_warning
 
@@ -48,6 +49,12 @@ class QuickTunnelTab(QWidget):
         self.pill = StatusPill("未运行", WARNING, self)
         status_row.addWidget(self.pill)
         status_row.addStretch(1)
+        self.open_btn = ToolButton(FluentIcon.GLOBE, self)
+        self.open_btn.setFixedSize(34, 34)
+        self.open_btn.setToolTip("在浏览器中打开临时地址")
+        self.open_btn.clicked.connect(self._open_url)
+        self.open_btn.setEnabled(False)
+        status_row.addWidget(self.open_btn)
         self.copy_btn = ToolButton(FluentIcon.COPY, self)
         self.copy_btn.setFixedSize(34, 34)
         self.copy_btn.setToolTip("复制临时地址")
@@ -88,12 +95,21 @@ class QuickTunnelTab(QWidget):
         port_col = QVBoxLayout()
         port_col.setSpacing(6)
         port_col.addWidget(StrongBodyLabel("本地端口", self))
+        port_row = QHBoxLayout()
+        port_row.setSpacing(8)
         self.port_edit = LineEdit(self)
-        self.port_edit.setText("8088")
-        self.port_edit.setPlaceholderText("1–65535，默认 8088")
-        self.port_edit.setFixedWidth(200)
-        port_col.addWidget(self.port_edit)
-        self.port_hint = CaptionLabel("仅做范围校验，不检测服务是否监听", self)
+        self.port_edit.setFixedWidth(160)
+        self.port_edit.setPlaceholderText("1–65535")
+        port_row.addWidget(self.port_edit)
+        self.probe_btn = PushButton("检测端口", self)
+        self.probe_btn.setFixedHeight(32)
+        self.probe_btn.setToolTip("检测该端口是否有本地服务正在监听")
+        self.probe_btn.clicked.connect(self._probe_port)
+        port_row.addWidget(self.probe_btn)
+        port_row.addStretch(1)
+        port_col.addLayout(port_row)
+        self.port_hint = CaptionLabel("", self)
+        self.port_hint.setWordWrap(True)
         port_col.addWidget(self.port_hint)
         row1.addLayout(port_col)
 
@@ -128,13 +144,12 @@ class QuickTunnelTab(QWidget):
         form_card.body.addWidget(self.cmd_preview)
         self.port_edit.textChanged.connect(self._update_command_preview)
         self.host_edit.textChanged.connect(self._update_command_preview)
-        self._update_command_preview()
         outer.addWidget(form_card)
 
         guide = SectionCard("快速上手", "默认附加 --edge-ip-version 4 --protocol http2，国内外网络优化参数能力探测不通过时不会静默降级", self, FluentIcon.INFO)
         for index, text in enumerate(
             [
-                "在目标端口（默认 8088）自行启动本地 HTTP 服务并确认监听中",
+                "在目标端口（默认 8088）自行启动本地 HTTP 服务并确认监听中；可点「检测端口」快速验证",
                 "在底部状态区确认 cloudflared 已检测到并显示版本号；缺失可点「一键安装」",
                 "核对端口与可选 Host 请求头，点击「启动」后复制临时 trycloudflare.com 地址；用完点「停止」",
             ],
@@ -152,6 +167,10 @@ class QuickTunnelTab(QWidget):
         self.history_combo.setMinimumWidth(420)
         self.history_combo.addItem("暂无历史地址")
         row.addWidget(self.history_combo, 1)
+        self.history_open_btn = PushButton(FluentIcon.GLOBE, "打开", self)
+        self.history_open_btn.setFixedHeight(34)
+        self.history_open_btn.clicked.connect(self._open_history)
+        row.addWidget(self.history_open_btn)
         self.history_copy_btn = PushButton(FluentIcon.COPY, "复制选中地址", self)
         self.history_copy_btn.setFixedHeight(34)
         self.history_copy_btn.clicked.connect(self._copy_history)
@@ -167,6 +186,14 @@ class QuickTunnelTab(QWidget):
         self._on_url("")
         self._on_state(OpState.IDLE)
 
+        # 从设置读取默认端口并预填
+        try:
+            default_port = int(self.ctx.settings.get("default_port") or 8088)
+        except (TypeError, ValueError):
+            default_port = 8088
+        self.port_edit.setText(str(default_port))
+        self._update_command_preview()
+
     def _update_command_preview(self) -> None:
         try:
             port = validate_port(self.port_edit.text(), default=8088)
@@ -175,6 +202,22 @@ class QuickTunnelTab(QWidget):
             self.cmd_preview.setText("$ cloudflared " + " ".join(args))
         except Exception as exc:
             self.cmd_preview.setText(f"$ cloudflared tunnel ...（参数待修正：{exc}）")
+
+    def _probe_port(self) -> None:
+        try:
+            port = validate_port(self.port_edit.text(), default=8088)
+        except Exception as exc:
+            notify_error(self, "端口非法", str(exc))
+            return
+        result = probe_local_port(port)
+        if result.listening:
+            self.port_hint.setText(f"✓ 端口 {port} 有服务监听：{result.detail}")
+            self.port_hint.setStyleSheet(f"color: {SUCCESS};")
+            notify_success(self, "端口可用", f"{port} 上有服务监听，可以启动隧道")
+        else:
+            self.port_hint.setText(f"✗ 端口 {port} 未检测到监听：{result.detail}")
+            self.port_hint.setStyleSheet(f"color: {WARNING};")
+            notify_warning(self, "端口无服务", f"{result.detail}；程序不会替你启动本地服务")
 
     def _on_auto_copy(self, checked: bool) -> None:
         self._auto_copy = checked
@@ -197,12 +240,20 @@ class QuickTunnelTab(QWidget):
         QGuiApplication.clipboard().setText(url)
         notify_success(self, "已复制历史地址", f"{url}（历史地址可能已失效）")
 
+    def _open_history(self) -> None:
+        index = self.history_combo.currentIndex()
+        if not self._history or index < 0 or index >= len(self._history):
+            notify_warning(self, "暂无历史地址", "先启动一次快速隧道")
+            return
+        QDesktopServices.openUrl(QUrl(self._history[index][0]))
+
     def _on_url(self, url: str) -> None:
         if url:
             self.url_label.setText(url)
             self.url_label.setStyleSheet("color: #6CB6FF; padding: 8px 0;")
             self.pill.set_status("运行中 · 临时地址有效", SUCCESS)
             self.copy_btn.setEnabled(True)
+            self.open_btn.setEnabled(True)
             self._append_history(url)
             if self._auto_copy:
                 QGuiApplication.clipboard().setText(url)
@@ -212,12 +263,14 @@ class QuickTunnelTab(QWidget):
             self.url_label.setStyleSheet("color: rgba(255,255,255,0.35); padding: 8px 0;")
             self.pill.set_status("未运行", WARNING)
             self.copy_btn.setEnabled(False)
+            self.open_btn.setEnabled(False)
 
     def _on_state(self, state: OpState) -> None:
         busy = state.value != "idle"
         running = self.ctx.quick_process is not None
         self.port_edit.setEnabled(not busy and not running)
         self.host_edit.setEnabled(not busy and not running)
+        self.probe_btn.setEnabled(not busy and not running)
         self.start_btn.setEnabled(not busy and not running)
         self.stop_btn.setEnabled(not busy and running)
         if state == OpState.STARTING:
@@ -264,5 +317,12 @@ class QuickTunnelTab(QWidget):
         if url:
             QGuiApplication.clipboard().setText(url)
             notify_success(self, "已复制", url)
+        else:
+            notify_warning(self, "暂无地址", "请先启动快速隧道")
+
+    def _open_url(self) -> None:
+        url = self.ctx.quick_url
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
         else:
             notify_warning(self, "暂无地址", "请先启动快速隧道")

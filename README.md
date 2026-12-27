@@ -41,25 +41,30 @@ pyinstaller --noconfirm --clean --onefile --windowed --name cftunfun --icon asse
 ### 附加实用功能
 
 - 底部日志：按级别筛选、关键字搜索、一键导出已脱敏日志、清空、查看 cloudflared 参数能力探测详情。
-- 快速隧道：启动命令实时预览、启动后自动复制地址开关、本次会话地址历史（退出清空）。
+- 快速隧道：启动命令实时预览、端口监听检测、启动后自动复制地址开关、地址一键在浏览器打开、本次会话地址历史（退出清空）。
 - 命名隧道：创建前只读预览将生成的 ingress 规则、代理 CNAME 目标与运行方式；不提供在线编辑配置文件。
 - 账号与凭据：cert.pem / 配置文件只读信息、打开本地配置目录、Token 轮换提示。
+- 隧道管理：域名解析检测（判断是否已指向 Cloudflare 网段）、本地记录一键导出 CSV。
+- 设置：关闭最小化到托盘、开机自启动（开启时自动同步开启托盘驻留）、快速隧道默认端口、打开配置目录。
+- 单实例：重复启动时不再弹框，直接把已运行的主窗口唤到前台。
 
 ## 目录结构
 
 ```text
-main.py                     # 启动入口
+main.py                     # 启动入口（单实例锁 + 本地套接字唤起）
 cftunfun/
-├── core/                   # 零 UI 依赖：模型、校验、脱敏、原子配置、LogBus、路径
+├── core/                   # 零 UI 依赖：模型、校验、脱敏、原子配置、LogBus、路径、端口探测
 ├── infra/                  # ProcessRunner、cloudflared CLI、Cloudflare REST API
 ├── services/               # 检测安装、授权、快速隧道、命名隧道、隧道管理
-└── ui/                     # Fluent 主窗口、任务控制器、底部状态/日志、四个标签页
-tests/test_cftunfun.py         # 核心逻辑单测（unittest）
+└── ui/                     # Fluent 主窗口、任务控制器、底部状态/日志、六个页面
+tests/test_cftunfun.py      # 核心逻辑单测（unittest）
 ```
 
 ## 配置与凭据
 
 - `~/.cftunfun/config.json`：API Token 与 `tunnels` 元数据数组（按清单保持明文，权限收紧为 POSIX `0600` / Windows 当前用户 ACL；Token 绝不写入日志或回显，建议每 90 天轮换）。
+- `~/.cftunfun/settings.json`：桌面偏好（托盘、开机自启动、默认端口）。
+- `~/.cftunfun/app-<用户>.lock`：单实例锁（固定路径；PyInstaller 单文件 EXE 会改写 TMP，故不使用临时目录）。
 - `~/.cloudflared/cert.pem`、`~/.cloudflared/<UUID>.json`：由 cloudflared CLI 生成，禁止入库与打印。
 - `~/.cloudflared/config.yml`：本工具生成，写入前自动备份已有文件。
 - 运行日志最多保留 3000 行，统一经 `SecretMasker` 脱敏。
@@ -78,10 +83,18 @@ python -m unittest discover -s tests -v
 
 ## 作者与版权
 
-作者：**ZCZ.Fine**　|　Copyright © 2026 ZCZ.Fine. All rights reserved.
+作者：**ZCZ.Fine**　|　Copyright © 2026 ZCZ.Fine.
 
-程序内「关于」入口（底部状态区右侧 ⓘ 按钮）与 EXE 文件属性均标注作者与版权。
+程序内「关于」页面与 EXE 文件属性均标注作者与版权。
 
 ## 许可证
 
-版权归 ZCZ.Fine 所有；未选定开源许可证前不授权第三方分发或修改。
+本项目采用**双许可**：
+
+- **开源使用**：[GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html)（AGPL-3.0）。
+  可自由使用、修改、分发，但**任何修改后分发或通过网络提供服务的行为都必须公开完整源代码**。
+- **商业授权**：如需闭源集成、SaaS 商用或免除 AGPL 开源义务，须取得著作权人的书面商业授权。
+
+条款说明见 [LICENSE](LICENSE)，AGPL-3.0 全文见 [LICENSE-AGPL-3.0.txt](LICENSE-AGPL-3.0.txt)。
+
+商业授权咨询：<https://github.com/CaizheZhou/CloudflareTunnel-Fun/issues>（请注明「商业授权申请」）。

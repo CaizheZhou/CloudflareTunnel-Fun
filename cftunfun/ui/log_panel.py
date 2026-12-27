@@ -93,8 +93,11 @@ class BottomPanel(QWidget):
         self.export_btn.setToolTip("导出运行日志（已脱敏）")
         self.about_btn = ToolButton(FluentIcon.INFO, self)
         self.about_btn.setFixedSize(32, 32)
-        self.about_btn.setToolTip("关于与设置 · 版权信息")
-        for button in (self.redetect_btn, self.install_btn, self.caps_btn, self.clear_btn, self.export_btn, self.about_btn):
+        self.about_btn.setToolTip("关于 · 应用信息与版权")
+        self.settings_btn = ToolButton(FluentIcon.SETTING, self)
+        self.settings_btn.setFixedSize(32, 32)
+        self.settings_btn.setToolTip("设置 · 托盘 / 自启动 / 默认参数")
+        for button in (self.redetect_btn, self.install_btn, self.caps_btn, self.clear_btn, self.export_btn, self.settings_btn, self.about_btn):
             top.addWidget(button)
         layout.addLayout(top)
 
