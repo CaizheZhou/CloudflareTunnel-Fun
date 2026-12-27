@@ -393,8 +393,9 @@ class QuickTunnelTab(QWidget):
         self.demo_fill_btn.setEnabled(running)
         self.demo_open_btn.setEnabled(running)
         self.demo_port_edit.setEnabled(not running)
-        # 一键按钮始终可用：服务已在跑时它只补「填入端口 + 打开浏览器」
-        self.demo_quick_btn.setEnabled(True)
+        # 服务已在跑时它不该还能点：后续步骤由「填入本地端口」「本机打开」
+        # 各自负责，重复一键入口只会让人以为还能再启动一次。
+        self.demo_quick_btn.setEnabled(not running)
 
     def _demo_fill_port(self) -> None:
         port = self.ctx.services.demo.port
