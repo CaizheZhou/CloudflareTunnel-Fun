@@ -225,56 +225,75 @@ class ReleaseClient:
         顺序很重要：`/releases/latest/download/<asset>` 是 CDN 缓存地址，新版本发布后
         短时间内仍可能返回上一个版本的清单。因此先用 API 拿准确 tag，再按 tag 的
         精确地址取 latest.json，最后才回退到 API 自带的资产信息。
+
+        每一步都走逐通道重试：小请求能过不代表大请求能过，反之亦然
+        （实测 API 直连正常，但按 tag 取 latest.json 直连会超时）。
         """
         choice = self.route or self.probe(cancel=cancel)
         if not choice.available:
             raise UpdateError(choice.reason)
 
         # 1) API 取准确 tag（不用 /releases/latest/download 这种带缓存的路径）
-        api_url = resolve_url(API_LATEST, choice.use_mirror, choice.mirror_prefix)
-        api_data: dict[str, Any] | None = None
-        tag = ""
-        try:
-            response = _request(api_url, cancel=cancel)
-            try:
-                api_data = response.json()
-            finally:
-                response.close()
-            tag = str(api_data.get("tag_name", "") if isinstance(api_data, dict) else "").strip()
-        except (UpdateError, ValueError) as exc:
-            self._log("warn", f"Release API 不可用（{exc}），改用 latest 指针地址")
+        api_data = self._fetch_json(API_LATEST, choice, cancel=cancel)
+        tag = str(
+            api_data.get("tag_name", "") if isinstance(api_data, dict) else ""
+        ).strip()
 
         # 2) 按 tag 精确地址取清单（无 CDN 缓存问题）
         if tag:
-            manifest_url = resolve_url(
-                f"https://github.com/{REPO}/releases/download/{tag}/{MANIFEST_NAME}",
-                choice.use_mirror,
-                choice.mirror_prefix,
-            )
-            try:
-                response = _request(manifest_url, cancel=cancel)
+            manifest_url = f"https://github.com/{REPO}/releases/download/{tag}/{MANIFEST_NAME}"
+            data = self._fetch_json(manifest_url, choice, cancel=cancel)
+            if data is not None:
                 try:
-                    data = response.json()
-                finally:
-                    response.close()
-                info = _parse_manifest(
-                    data,
-                    page_url=f"https://github.com/{REPO}/releases/tag/{tag}",
-                    channel=choice.channel_name,
-                )
-                if info.version != normalize(tag):
-                    raise UpdateError(
-                        f"清单版本 {info.version} 与 API tag {normalize(tag)} 不一致"
+                    info = _parse_manifest(
+                        data,
+                        page_url=f"https://github.com/{REPO}/releases/tag/{tag}",
+                        channel=choice.channel_name,
                     )
-                self._log("info", f"已从 {tag} 的 latest.json 读取版本 {info.version}")
-                return info
-            except (UpdateError, ValueError) as exc:
-                self._log("warn", f"{tag} 的 latest.json 不可用（{exc}），回退 API 资产信息")
+                    if info.version != normalize(tag):
+                        raise UpdateError(
+                            f"清单版本 {info.version} 与 API tag {normalize(tag)} 不一致"
+                        )
+                    self._log("info", f"已从 {tag} 的 latest.json 读取版本 {info.version}")
+                    return info
+                except UpdateError as exc:
+                    self._log("warn", f"{tag} 的 latest.json 不可用（{exc}），回退 API 资产信息")
 
         # 3) 回退：直接用 API 自带的资产大小与 digest
         if api_data is None:
             raise UpdateError("无法获取 Release 信息，请检查网络后重试")
         return _info_from_api(api_data, choice.channel_name)
+
+    def _fetch_json(
+        self,
+        url: str,
+        choice: RouteChoice,
+        *,
+        cancel: threading.Event | None = None,
+    ) -> dict[str, Any] | None:
+        """按通道顺序取一个 JSON；全部失败返回 None（由调用方决定是否降级）。"""
+        errors: list[str] = []
+        for label, use_mirror, prefix in choice.candidates():
+            if cancel is not None and cancel.is_set():
+                raise UpdateError("操作已取消")
+            target = resolve_url(url, use_mirror, prefix)
+            try:
+                response = _request(target, cancel=cancel)
+                try:
+                    data = response.json()
+                finally:
+                    response.close()
+            except (UpdateError, ValueError) as exc:
+                errors.append(f"{label}：{exc}")
+                continue
+            if isinstance(data, dict):
+                if use_mirror != choice.use_mirror:
+                    self._log("info", f"{label} 可用，改走该通道获取版本信息")
+                return data
+            errors.append(f"{label}：响应不是 JSON 对象")
+        if errors:
+            self._log("warn", "；".join(errors))
+        return None
 
     def download(
         self,
@@ -284,13 +303,64 @@ class ReleaseClient:
         cancel: threading.Event | None = None,
         on_progress: Callable[[int, int], None] | None = None,
     ) -> Path:
-        """下载并校验，返回最终路径。校验失败抛 ChecksumError 且不留残留文件。"""
+        """下载并校验，返回最终路径。校验失败抛 ChecksumError 且不留残留文件。
+
+        逐通道重试：通道探测打的是 `api.github.com/zen`（几十字节），它通过
+        不代表几十 MB 的资产能下完——实测直连探测通过后，下载仍在几十 KB 处
+        被 RST。所以按 `RouteChoice.candidates()` 的顺序依次尝试，只有「网络/
+        传输」类失败才换通道。
+
+        **校验失败绝不换通道**：那说明清单与内容不符，是安全事件，换哪个通道
+        都会拿到同样错的内容，必须立即中止。
+        """
         choice = self.route or self.probe(cancel=cancel)
-        url = resolve_url(info.exe_url, choice.use_mirror, choice.mirror_prefix)
-        self._log("info", f"开始下载 {info.version}（{choice.channel_name}）")
+        candidates = choice.candidates()
 
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(target.suffix + ".part")
+
+        errors: list[str] = []
+        for index, (label, use_mirror, prefix) in enumerate(candidates):
+            if cancel is not None and cancel.is_set():
+                tmp.unlink(missing_ok=True)
+                raise UpdateError("下载已取消")
+            url = resolve_url(info.exe_url, use_mirror, prefix)
+            attempt = "首选通道" if index == 0 else f"第 {index + 1} 个通道"
+            self._log("info", f"开始下载 {info.version}（{label}，{attempt}）")
+            try:
+                self._stream_once(
+                    url, info, tmp, cancel=cancel, on_progress=on_progress
+                )
+            except ChecksumError:
+                tmp.unlink(missing_ok=True)
+                raise
+            except UpdateError as exc:
+                tmp.unlink(missing_ok=True)
+                errors.append(f"· {label}：{exc}")
+                if index + 1 < len(candidates):
+                    self._log("warn", f"{label} 下载失败（{exc}），改用下一个通道")
+                    continue
+                raise UpdateError(
+                    "所有下载通道都失败了，请检查网络后重试。\n" + "\n".join(errors)
+                ) from exc
+            else:
+                os.replace(tmp, target)
+                self._log("ok", f"下载完成并通过 SHA256 校验（{label}）：{target}")
+                return target
+
+        tmp.unlink(missing_ok=True)
+        raise UpdateError("没有可用的下载通道，请检查网络后重试")
+
+    def _stream_once(
+        self,
+        url: str,
+        info: UpdateInfo,
+        tmp: Path,
+        *,
+        cancel: threading.Event | None,
+        on_progress: Callable[[int, int], None] | None,
+    ) -> None:
+        """单通道流式下载 + 强制校验；失败抛 UpdateError / ChecksumError。"""
         digest = hashlib.sha256()
         written = 0
         try:
@@ -317,25 +387,17 @@ class ReleaseClient:
             finally:
                 response.close()
         except (UpdateError, ChecksumError):
-            tmp.unlink(missing_ok=True)
             raise
         except requests.exceptions.RequestException as exc:
-            tmp.unlink(missing_ok=True)
             raise UpdateError(f"下载中断：{masker.mask(str(exc))}") from exc
         except OSError as exc:
-            tmp.unlink(missing_ok=True)
             raise UpdateError(f"写入临时文件失败：{exc}") from exc
 
         # ---- 强制校验 ----
         actual = digest.hexdigest()
         if info.exe_size and written != info.exe_size:
-            tmp.unlink(missing_ok=True)
             raise ChecksumError(f"大小不符：期望 {info.exe_size} 字节，实际 {written} 字节")
         if actual != info.sha256.lower():
-            tmp.unlink(missing_ok=True)
             raise ChecksumError(
                 f"SHA256 校验失败：期望 {info.sha256}，实际 {actual}；文件已删除，未做任何安装"
             )
-        os.replace(tmp, target)
-        self._log("ok", f"下载完成并通过 SHA256 校验：{target}")
-        return target

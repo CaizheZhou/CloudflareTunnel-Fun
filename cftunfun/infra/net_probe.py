@@ -80,6 +80,36 @@ class RouteChoice:
         """当前应使用的镜像前缀（直连时为候选中的第一个，仅作占位）。"""
         return self.mirror.prefix or MIRROR_PREFIXES[0]
 
+    def candidates(self) -> list[tuple[str, bool, str]]:
+        """按优先顺序给出下载通道：首选在前，其余可用通道作为回退。
+
+        探测用的是 `api.github.com/zen`（几十字节），大文件下载的可达性
+        并不总与它一致——实测直连探测通过后，67MB 的 Release 资产仍被
+        RST。因此下载端必须能逐通道重试，而不是一次失败就整单报错。
+        返回 (channel_name, use_mirror, prefix) 三元组，去重保序。
+        """
+        ordered: list[tuple[str, bool, str]] = []
+        if self.use_mirror:
+            if self.mirror.ok:
+                ordered.append((self.channel_name, True, self.mirror_prefix))
+        elif self.direct.ok:
+            ordered.append((self.channel_name, False, ""))
+
+        # 其余已探测可用的通道作为回退；直连排在最后——它最容易在大文件上被掐
+        for probe in self.probes:
+            if not probe.ok:
+                continue
+            if probe.prefix:
+                entry = (f"加速镜像 {_host_label(probe.prefix)}", True, probe.prefix)
+            else:
+                entry = ("GitHub 直连", False, "")
+            if entry not in ordered:
+                ordered.append(entry)
+
+        if not ordered:
+            ordered.append((self.channel_name, self.use_mirror, self.mirror_prefix))
+        return ordered
+
 
 def _host_label(prefix: str) -> str:
     return prefix.split("//", 1)[-1].strip("/") or prefix

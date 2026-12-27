@@ -513,9 +513,18 @@ class TestDownloadChecksum(unittest.TestCase):
         uc._request = lambda *a, **kw: _Resp()  # type: ignore[assignment]
         self.addCleanup(lambda: setattr(uc, "_request", self._orig_request))
 
-        client.route = type(
-            "R", (), {"use_mirror": False, "available": True, "channel_name": "直连", "reason": "", "mirror_prefix": "https://gh-proxy.com/"}
-        )()
+        # 用真实 RouteChoice：download 会调用 candidates() 做通道回退，
+        # 伪造对象缺少该方法（曾经在这里炸过 5 个用例）。
+        from cftunfun.infra.net_probe import MIRROR_PREFIX, ProbeResult, RouteChoice
+
+        direct = ProbeResult(name="直连", ok=True, latency=0.1)
+        mirror = ProbeResult(
+            name="gh-proxy.com", ok=True, latency=0.5, prefix=MIRROR_PREFIX
+        )
+        client.route = RouteChoice(
+            direct=direct, mirror=mirror, use_mirror=False, reason="test",
+            probes=[direct, mirror],
+        )
         return client
 
     def test_hash_mismatch_rejected_and_file_removed(self):
@@ -643,9 +652,18 @@ class TestFetchLatestTagPinning(unittest.TestCase):
         self.addCleanup(lambda: setattr(uc, "_request", self._orig))
 
         client = uc.ReleaseClient()
-        client.route = type(
-            "R", (), {"use_mirror": False, "available": True, "channel_name": "直连", "reason": "", "mirror_prefix": "https://gh-proxy.com/"}
-        )()
+        # 用真实 RouteChoice：download 会调用 candidates() 做通道回退，
+        # 伪造对象缺少该方法（曾经在这里炸过 5 个用例）。
+        from cftunfun.infra.net_probe import MIRROR_PREFIX, ProbeResult, RouteChoice
+
+        direct = ProbeResult(name="直连", ok=True, latency=0.1)
+        mirror = ProbeResult(
+            name="gh-proxy.com", ok=True, latency=0.5, prefix=MIRROR_PREFIX
+        )
+        client.route = RouteChoice(
+            direct=direct, mirror=mirror, use_mirror=False, reason="test",
+            probes=[direct, mirror],
+        )
         return client, requested
 
     def test_uses_tag_pinned_url_not_latest_pointer(self):
