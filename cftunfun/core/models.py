@@ -59,6 +59,8 @@ class BinaryStatus:
     version: str = ""
     capabilities: Capabilities = field(default_factory=Capabilities)
     error: str = ""
+    latest_version: str = ""  # 官方最新版本（未查询到则为空）
+    update_error: str = ""  # 最新版本查询失败原因
 
     @property
     def label(self) -> str:
@@ -66,6 +68,15 @@ class BinaryStatus:
             return "未检测到 cloudflared"
         version = self.version or "版本未知"
         return f"已检测到 · {version}"
+
+    @property
+    def update_available(self) -> bool:
+        """已安装且官方版本更新时为 True。"""
+        if not self.found or not self.version or not self.latest_version:
+            return False
+        from .version import is_newer
+
+        return is_newer(self.latest_version, self.version)
 
 
 @dataclass

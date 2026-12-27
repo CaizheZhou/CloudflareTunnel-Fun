@@ -59,6 +59,7 @@ class BottomPanel(QWidget):
         self._entries: deque[LogEntry] = deque(maxlen=MAX_LOG_LINES)
         self._level_filter: LogLevel | None = None
         self._keyword: str = ""
+        self._collapsed = False
         self._bridge = _LogBridge(self)
         self._bridge.entry.connect(self._on_entry)
         self._unsubscribe = ctx.log_bus.subscribe(lambda e: self._bridge.entry.emit(e))
@@ -97,7 +98,11 @@ class BottomPanel(QWidget):
         self.settings_btn = ToolButton(FluentIcon.SETTING, self)
         self.settings_btn.setFixedSize(32, 32)
         self.settings_btn.setToolTip("设置 · 托盘 / 自启动 / 默认参数")
-        for button in (self.redetect_btn, self.install_btn, self.caps_btn, self.clear_btn, self.export_btn, self.settings_btn, self.about_btn):
+        self.toggle_btn = ToolButton(FluentIcon.DOWN, self)
+        self.toggle_btn.setFixedSize(32, 32)
+        self.toggle_btn.setToolTip("折叠日志到两行")
+        self.toggle_btn.clicked.connect(lambda: self.set_collapsed(not self._collapsed))
+        for button in (self.redetect_btn, self.install_btn, self.caps_btn, self.clear_btn, self.export_btn, self.settings_btn, self.about_btn, self.toggle_btn):
             top.addWidget(button)
         layout.addLayout(top)
 
@@ -105,6 +110,7 @@ class BottomPanel(QWidget):
         bar.setSpacing(8)
         title = BodyLabel("运行日志", self)
         setFont(title, 13, QFont.Weight.DemiBold)
+        self.log_title = title
         self.count_label = CaptionLabel("0 / 3000 行", self)
         bar.addWidget(title)
         bar.addWidget(self.count_label)
@@ -257,19 +263,57 @@ class BottomPanel(QWidget):
         status = self.ctx.binary_status
         if status.found:
             self.status_pill.set_status(status.label, SUCCESS)
-            self.path_label.setText(status.path + (f" · {status.error}" if status.error else ""))
+            detail = status.path + (f" · {status.error}" if status.error else "")
+            if status.latest_version:
+                if status.update_available:
+                    detail = f"{detail} · 可更新至 {status.latest_version}"
+                else:
+                    detail = f"{detail} · 已是最新"
+            elif status.update_error:
+                detail = f"{detail} · 最新版本未知"
+            self.path_label.setText(detail)
         else:
             self.status_pill.set_status("未检测到 cloudflared", DANGER)
             self.path_label.setText("可点击右侧「一键安装」自动安装 cloudflared")
+        self._sync_install_button()
+
+    def _sync_install_button(self) -> None:
+        """按安装状态切换按钮：未安装=一键安装；已安装且有新版=一键更新网关；已是最新=禁用。"""
+        status = self.ctx.binary_status
+        busy = self.ctx.is_busy()
+        installing = self.ctx.op_state.value == "installing"
+        if installing:
+            self.install_btn.setText("安装中…")
+            self.install_btn.setEnabled(False)
+            return
+        if not status.found:
+            self.install_btn.setText("一键安装")
+            self.install_btn.setEnabled(not busy)
+            self.install_btn.setToolTip("下载并安装 cloudflared")
+            return
+        if status.update_available:
+            self.install_btn.setText("一键更新网关")
+            self.install_btn.setEnabled(not busy)
+            self.install_btn.setToolTip(
+                f"当前 {status.version}，可更新至 {status.latest_version}"
+            )
+            return
+        # 已安装且已是最新（或无法确定是否有新版）：不可点击
+        self.install_btn.setText("已安装 · 最新")
+        self.install_btn.setEnabled(False)
+        if status.latest_version:
+            self.install_btn.setToolTip(f"当前 {status.version} 已是最新版本")
+        else:
+            self.install_btn.setToolTip(
+                "已安装 cloudflared；未能查询官方最新版本" + (f"（{status.update_error}）" if status.update_error else "")
+            )
 
     def _on_state(self, state) -> None:
         busy = state.value != "idle"
         detecting = state.value == "detecting"
-        installing = state.value == "installing"
         self.redetect_btn.setEnabled(not busy)
-        self.install_btn.setEnabled(not busy)
         self.redetect_btn.setText("检测中…" if detecting else "重新检测")
-        self.install_btn.setText("安装中…" if installing else "一键安装")
+        self._sync_install_button()
 
     def _on_detect(self) -> None:
         from ..core.models import OpState
@@ -284,16 +328,57 @@ class BottomPanel(QWidget):
     def _on_install(self) -> None:
         from ..core.models import OpState
 
+        status = self.ctx.binary_status
+        if status.found and not status.update_available:
+            # 按钮本应已禁用；双击竞态下再拦一次
+            return
+        updating = status.found
+        action = "更新" if updating else "安装"
+
         def work(cancel):
-            self.ctx.log_bus.info("开始安装 cloudflared ...")
             return self.ctx.services.installer.install(cancel)
 
-        self.controller.run(
-            OpState.INSTALLING,
-            work,
-            on_success=lambda _: (self.refresh_status(), notify_success(self, "安装完成", self.ctx.binary_status.label)),
-            on_error=lambda msg: (self.refresh_status(), notify_error(self, "一键安装失败", msg)),
-        )
+        def ok(_result) -> None:
+            self.refresh_status()
+            notify_success(self, f"{action}完成", self.ctx.binary_status.label)
+
+        def err(msg: str) -> None:
+            self.refresh_status()
+            notify_error(self, f"一键{action}失败", msg)
+
+        self.controller.run(OpState.INSTALLING, work, on_success=ok, on_error=err)
+
+    # ---------- 折叠 / 展开 ----------
+    def set_collapsed(self, collapsed: bool) -> None:
+        """折叠时只保留状态条 + 两行日志预览。"""
+        self._collapsed = collapsed
+        # 折叠时隐藏日志工具栏与筛选控件，把空间让给上方内容
+        for widget in (self.log_title, self.count_label, self.level_combo, self.search_edit):
+            widget.setVisible(not collapsed)
+        self.caps_btn.setVisible(not collapsed)
+        self.clear_btn.setVisible(not collapsed)
+        self.export_btn.setVisible(not collapsed)
+
+        line_h = self.log_view.fontMetrics().lineSpacing()
+        # 两行文本 + 上下内边距 + 边框
+        preview_h = line_h * 2 + 20
+        if collapsed:
+            self.log_view.setMinimumHeight(preview_h)
+            self.log_view.setMaximumHeight(preview_h)
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)  # 由内容撑开，避免固定值在 DPI 变化时错位
+        else:
+            self.log_view.setMinimumHeight(0)
+            self.log_view.setMaximumHeight(16777215)
+            self.setMinimumHeight(196)
+            self.setMaximumHeight(16777215)
+
+        self.toggle_btn.setIcon(FluentIcon.UP if collapsed else FluentIcon.DOWN)
+        self.toggle_btn.setToolTip("展开日志" if collapsed else "折叠日志到两行")
+        # 折叠态以内容高度为上限，避免日志区吃掉整个窗口
+        if collapsed:
+            self.setMaximumHeight(self.sizeHint().height())
+        self.updateGeometry()
 
     def closeEvent(self, event) -> None:
         if hasattr(self, "_unsubscribe"):

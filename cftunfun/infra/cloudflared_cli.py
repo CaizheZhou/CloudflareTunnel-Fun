@@ -108,6 +108,39 @@ class CloudflaredCli:
         self.log_bus.ok(f"已检测到 cloudflared · {version} · {binary}")
         return status
 
+    def fetch_latest_version(self, *, cancel: threading.Event | None = None) -> str:
+        """查询官方 cloudflared 最新版本号（走与程序更新相同的通道选择）。
+
+        失败时抛异常由调用方记录；不猜测版本号。
+        """
+        from .net_probe import probe_channels, resolve_url
+
+        choice = probe_channels(cancel=cancel)
+        if not choice.available:
+            raise CapabilityError(choice.reason)
+        url = resolve_url(
+            "https://api.github.com/repos/cloudflare/cloudflared/releases/latest",
+            choice.use_mirror,
+        )
+        self.log_bus.info(f"查询 cloudflared 最新版本（{choice.channel_name}）")
+        try:
+            response = requests.get(url, timeout=(6.0, 20.0))
+        except requests.exceptions.RequestException as exc:
+            raise CapabilityError(f"最新版本查询失败：{masker.mask(str(exc))}") from exc
+        try:
+            if response.status_code != 200:
+                raise CapabilityError(f"最新版本查询失败：HTTP {response.status_code}")
+            data = response.json()
+        except ValueError as exc:
+            raise CapabilityError("最新版本响应不是合法 JSON") from exc
+        finally:
+            response.close()
+        tag = str(data.get("tag_name", "") if isinstance(data, dict) else "").strip()
+        match = _VERSION_RE.search(tag)
+        if not match:
+            raise CapabilityError(f"无法从 tag 解析版本号：{tag!r}")
+        return match.group(0)
+
     def ensure_capabilities(self, status: BinaryStatus, *, require_host_header: bool = False) -> None:
         """快速隧道启动门禁：能力缺失或探测失败明确报错，绝不静默丢弃参数（CR-02）。"""
         caps = status.capabilities

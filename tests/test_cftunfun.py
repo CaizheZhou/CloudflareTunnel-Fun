@@ -589,6 +589,35 @@ class TestDownloadChecksum(unittest.TestCase):
             self.assertEqual(target.read_bytes(), payload)
 
 
+class TestBinaryUpdateState(unittest.TestCase):
+    """底部「一键安装 / 一键更新网关 / 已安装最新」按钮的判定依据。"""
+
+    def test_not_installed(self):
+        from cftunfun.core.models import BinaryStatus
+
+        status = BinaryStatus(found=False, latest_version="2026.12.2")
+        self.assertFalse(status.update_available)
+
+    def test_installed_with_newer_remote(self):
+        from cftunfun.core.models import BinaryStatus
+
+        status = BinaryStatus(found=True, version="2026.10.3", latest_version="2026.12.2")
+        self.assertTrue(status.update_available)
+
+    def test_installed_and_up_to_date(self):
+        from cftunfun.core.models import BinaryStatus
+
+        status = BinaryStatus(found=True, version="2026.12.2", latest_version="2026.12.2")
+        self.assertFalse(status.update_available)
+
+    def test_unknown_latest_version_never_offers_update(self):
+        from cftunfun.core.models import BinaryStatus
+
+        # 查询失败时不能凭猜测提供「一键更新」
+        status = BinaryStatus(found=True, version="2026.10.3", update_error="网络不可用")
+        self.assertFalse(status.update_available)
+
+
 class TestNetProbe(unittest.TestCase):
     def test_resolve_url_mirror_only_for_github(self):
         from cftunfun.infra.net_probe import MIRROR_PREFIX, resolve_url
