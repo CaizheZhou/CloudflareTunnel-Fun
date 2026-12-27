@@ -10,11 +10,9 @@ permissions:
 
 # 构建矩阵说明
 # ----------------
-# PySide6 只提供 win_amd64 / win_arm64 / manylinux_x86_64 / manylinux_aarch64 /
-# macosx universal2 六种轮子，没有 win32(x86)。因此：
-#   * Windows x86（32 位系统）无法原生支持——Windows 11 已不支持 32 位系统，
-#     32 位 Windows 10 用户请使用 windows-x64 包（可通过 WOW64 运行）。
-#   * macOS 的 universal2 包同时覆盖 Intel 与 Apple Silicon，只发一个。
+# 仅支持 Windows 与 Linux（macOS 未纳入官方构建）。
+# PySide6 不提供 win32(x86) 轮子，且 Windows 11 已不支持 32 位系统，
+# 因此 Windows 只构建 x64 与 arm64 两个架构。
 jobs:
   build:
     name: Build ${{ matrix.name }}
@@ -39,10 +37,6 @@ jobs:
             os: ubuntu-24.04-arm
             asset: cftunfun-linux-arm64
             python: "3.12"
-          - name: macos-universal
-            os: macos-latest
-            asset: cftunfun-macos-universal
-            python: "3.12"
 
     steps:
       # fetch-depth: 0 必需——生成 changelog 要遍历 tag 与提交历史
@@ -59,8 +53,6 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
-          # macOS 上 PyInstaller 需要 icns 图标；有 Pillow 才能从 ico 自动转换
-          pip install pillow
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
@@ -93,12 +85,6 @@ jobs:
           --version-file version_info.txt
           --collect-all qfluentwidgets main.py
 
-      - name: Build (macOS)
-        if: runner.os == 'macOS'
-        run: >
-          pyinstaller --noconfirm --clean --onedir --windowed
-          --name CftunFun --icon assets/cftunfun.ico
-          --collect-all qfluentwidgets main.py
 
       - name: Build (Linux)
         if: runner.os == 'Linux'
@@ -113,15 +99,6 @@ jobs:
         run: |
           Move-Item dist/cftunfun.exe "dist/${{ matrix.asset }}"
           Get-ChildItem dist
-
-      - name: Package artifact (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          cd dist
-          # macOS 的 --windowed 产出 .app 目录，打成 zip 分发
-          zip -qry "${{ matrix.asset }}.zip" CftunFun.app
-          rm -rf CftunFun CftunFun.app
-          ls -la
 
       - name: Rename artifact (Linux)
         if: runner.os == 'Linux'

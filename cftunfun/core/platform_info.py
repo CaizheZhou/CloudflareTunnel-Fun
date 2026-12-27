@@ -106,13 +106,14 @@ def is_supported() -> bool:
 
 
 def supported_matrix() -> list[str]:
-    """CI 构建矩阵（与 release.yml 保持一致）。"""
+    """CI 构建矩阵（与 release.yml 保持一致）。
+
+    仅 Windows 与 Linux：PySide6 无 win32(x86) 轮子，Windows 11 也已不支持
+    32 位系统；macOS 未纳入官方构建。
+    """
     return [
         "windows-x64",
         "windows-arm64",
-        "windows-x86",
         "linux-x64",
         "linux-arm64",
-        "macos-x64",
-        "macos-arm64",
     ]

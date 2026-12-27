@@ -186,12 +186,12 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
         "",
         "把本机已运行的 HTTP 服务通过 Cloudflare Tunnel 暴露到公网",
         "",
-        "![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?style=flat-square)",
+        "![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D4?style=flat-square)",
         "![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)",
         "![UI](https://img.shields.io/badge/UI-PySide6%20%2B%20Fluent-0A84FF?style=flat-square)",
         "![License](https://img.shields.io/badge/license-AGPL--3.0%20%2B%20Commercial-important?style=flat-square)",
         "",
-        "<sub>Windows / macOS / Linux · Python 3.12 · PySide6 + Fluent Widgets · AGPL-3.0 + 商业授权</sub>",
+        "<sub>Windows / Linux · Python 3.12 · PySide6 + Fluent Widgets · AGPL-3.0 + 商业授权</sub>",
         "",
         "</div>",
         "",
@@ -203,7 +203,6 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
         ("cftunfun-windows-arm64.exe", "Windows on ARM（骁龙笔记本）", False),
         ("cftunfun-linux-x64", "Linux x86_64", False),
         ("cftunfun-linux-arm64", "Linux ARM64", False),
-        ("cftunfun-macos-universal", "macOS（Intel 与 Apple Silicon 通用）", False),
     ]
     rows = [
         "## 📦 下载",
