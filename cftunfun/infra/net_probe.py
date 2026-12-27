@@ -186,14 +186,24 @@ def probe_channels(
 
 
 def resolve_url(url: str, use_mirror: bool, prefix: str | None = None) -> str:
-    """按通道改写 URL。镜像只允许用于 github.com / api.github.com。
+    """按通道改写 URL。镜像只允许用于 GitHub 自家域名。
 
     prefix 为空时使用 MIRROR_PREFIXES 中的第一个；调用方通常传入
     RouteChoice.mirror_prefix 以使用探测到的最快镜像。
+
+    raw.githubusercontent.com 必须在白名单里：打赏收款码与名单都走它，
+    而这个域名在国内同样会被 TLS 拦截。实测两个镜像都能正确代理 raw
+    路径（返回 200 与原始字节数一致），放行后受限网络下才能拉到图。
     """
     if not use_mirror:
         return url
-    if not url.startswith(("https://github.com/", "https://api.github.com/")):
+    if not url.startswith(
+        (
+            "https://github.com/",
+            "https://api.github.com/",
+            "https://raw.githubusercontent.com/",
+        )
+    ):
         # 非 GitHub 域名绝不经过第三方镜像
         return url
     return (prefix or MIRROR_PREFIX) + url

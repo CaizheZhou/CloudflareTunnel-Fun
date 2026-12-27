@@ -15,12 +15,12 @@ VSVersionInfo(
       StringTable('040904B0', [
         StringStruct('CompanyName', 'ZCZ.Fine'),
         StringStruct('FileDescription', 'CftunFun · Cloudflare Tunnel 桌面工具'),
-        StringStruct('FileVersion', '1.4.8.0'),
+        StringStruct('FileVersion', '1.4.9.0'),
         StringStruct('InternalName', 'cftunfun'),
         StringStruct('LegalCopyright', 'Copyright (C) 2026 ZCZ.Fine. All rights reserved.'),
         StringStruct('OriginalFilename', 'cftunfun.exe'),
         StringStruct('ProductName', 'CftunFun'),
-        StringStruct('ProductVersion', '1.4.8.0'),
+        StringStruct('ProductVersion', '1.4.9.0'),
         StringStruct('Author', 'ZCZ.Fine'),
       ])
     ]),
