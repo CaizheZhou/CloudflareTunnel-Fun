@@ -18,19 +18,18 @@ from qfluentwidgets import (
 from .. import __version__
 from ..core.models import OpState
 from ..infra.update_client import ChecksumError, UpdateError
-from .common import ACCENT, SUCCESS, WARNING, notify_error
+from .common import ACCENT, SUCCESS, WARNING, current_palette, fill_message_box, notify_error
 
 RELEASES_URL = "https://github.com/CaizheZhou/CloudflareTunnel-Fun/releases"
 
 
-def _fill_content(box: MessageBox, container: QWidget) -> None:
-    """把自定义内容塞进 Fluent MessageBox，替换默认文本区。"""
-    box.contentLabel.hide()
-    box.vBoxLayout.removeWidget(box.contentLabel)
-    box.widget.setMaximumWidth(16777215)
-    box.widget.setMaximumHeight(16777215)
-    box.vBoxLayout.insertWidget(1, container)
-    box.vBoxLayout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
+def _fill_content(box: MessageBox, container: QWidget, *, min_width: int = 560) -> None:
+    """把自定义内容塞进 Fluent MessageBox，替换默认文本区。
+
+    尺寸处理统一走 `fill_message_box`：直接调 MessageBox 的默认逻辑会让
+    widget 停在旧尺寸上，按钮贴边被裁（详见该函数的注释）。
+    """
+    fill_message_box(box, container, min_width=min_width)
 
 
 class UpdatePanel(QWidget):
@@ -124,6 +123,14 @@ class UpdatePanel(QWidget):
             view.setReadOnly(True)
             view.setPlainText(notes[:4000])
             view.setFixedHeight(150)
+            # QPlainTextEdit 是原生 Qt 控件，不跟随 Fluent 主题：浅色主题下
+            # 仍是深色底，跟周围的白卡片完全不搭。按当前调色板显式上色。
+            p = current_palette()
+            view.setStyleSheet(
+                f"QPlainTextEdit {{ background: {p.code_bg}; color: {p.text_primary};"
+                f" border: 1px solid {p.card_border}; border-radius: 6px;"
+                " padding: 6px; }}"
+            )
             layout.addWidget(view)
 
         if not result.packaged:
@@ -135,7 +142,6 @@ class UpdatePanel(QWidget):
             layout.addWidget(warn)
 
         _fill_content(box, container)
-        box.widget.setFixedSize(560, 400)
 
         if not box.exec():
             return
@@ -209,7 +215,6 @@ class DownloadDialog(MessageBox):
         layout.addLayout(buttons)
 
         _fill_content(self, container)
-        self.widget.setFixedSize(560, 280)
         self.bar.setVisible(False)
 
     # ---------- 下载 ----------

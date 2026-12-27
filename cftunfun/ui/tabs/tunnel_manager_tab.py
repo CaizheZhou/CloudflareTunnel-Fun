@@ -17,7 +17,7 @@ from qfluentwidgets import (
 
 from ...core.models import OpState
 from ...core.theme import palette
-from ..common import DANGER, SUCCESS, WARNING, PageHeader, SectionCard, StatusPill, notify_error, notify_info, notify_success, notify_warning
+from ..common import DANGER, SUCCESS, WARNING, PageHeader, SectionCard, StatusPill, fill_message_box, notify_error, notify_info, notify_success, notify_warning
 
 
 def _table_qss() -> str:
@@ -465,24 +465,12 @@ class TunnelManagerTab(QWidget):
     def _build_edit_box(self, record):
         """编辑域名与本地端口的对话框（单独成函数便于渲染验证）。
 
-        尺寸必须按布局跑完后的 sizeHint 定，且要先解掉 MessageBox 内部那次
-        `setFixedSize`：它在 `__init__` 里用 `contentLabel.y()+height()+105`
-        算尺寸，而我们在那之后才插入自己的表单，fixed 一旦设上就再也改不了。
-        真实字体渲染后文字比离屏度量宽，widget 停在旧尺寸上会把
-        「保存/取消」按钮和边框切掉——用户截图里就是这样。
+        尺寸与留白统一交给 `fill_message_box`：直接调 MessageBox 的默认逻辑
+        会让 widget 停在旧尺寸上，「保存/取消」按钮和边框被切掉。
         """
-        from PySide6.QtWidgets import QSizePolicy
-
         box = MessageBox("编辑隧道 " + record.name, "", self.window() or self)
         box.yesButton.setText("保存")
         box.cancelButton.setText("取消")
-        box.contentLabel.hide()
-        box.vBoxLayout.removeWidget(box.contentLabel)
-        # 先解除 MessageBox.__init__ 里的 setFixedSize（内部会同时把
-        # min/max 都设成同一个值），否则后面的尺寸调整全部无效
-        box.widget.setMinimumSize(0, 0)
-        box.widget.setMaximumSize(16777215, 16777215)
-        box.widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
         container = QWidget(box.widget)
         layout = QVBoxLayout(container)
@@ -517,41 +505,7 @@ class TunnelManagerTab(QWidget):
             warn.setStyleSheet(f"color: {WARNING};")
             layout.addWidget(warn)
 
-        box.vBoxLayout.insertWidget(1, container)
-        box.vBoxLayout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
-        container.setMinimumWidth(460)
-
-        # 让布局真正跑一遍，sizeHint 才是按真实字体算出来的
-        container.adjustSize()
-        container.layout().activate()
-        box.vBoxLayout.activate()
-        box.widget.layout().activate()
-
-        # MessageBox 把 title/内容/buttonGroup 直接塞进 vBoxLayout，margins
-        # 全为 0，于是 buttonGroup 的下边缘就是 widget 下边缘（实测只差 1px）。
-        # 在 150% 缩放下这个 1px 会被取整掉，按钮底部和圆角边框直接消失——
-        # 用户截图里就是这样。这里补上内边距，让按钮四周有真实留白。
-        pad = 24
-        box.vBoxLayout.setContentsMargins(pad, pad, pad, pad)
-        box.vBoxLayout.setSpacing(8)
-        # buttonGroup 自带底色（浅色主题下是一块灰）。它原本贴住卡片下边缘
-        # 充当页脚，加了内边距后就变成卡片中间一个孤立的灰框。只让它透明，
-        # 用 ID 选择器限定作用域，避免裸 setStyleSheet 级联到子按钮。
-        box.buttonGroup.setObjectName("cftunfunEditButtons")
-        box.buttonGroup.setStyleSheet(
-            "QFrame#cftunfunEditButtons { background: transparent; border: none; }"
-        )
-        # 内容本身也要留白，否则输入框贴边、提示文字被左右切掉
-        layout.setContentsMargins(0, 0, 0, 0)
-
-        box.vBoxLayout.activate()
-        hint = box.widget.sizeHint()
-        width = max(hint.width(), 520)
-        # 高度直接用布局算出的 sizeHint：此时 padding 与 spacing 已经生效，
-        # sizeHint 就是「内容 + 按钮组 + 内边距」的真实需求。手工相加会漏项
-        # （实测少算 50px，容器被压缩，输入框被挤扁）。
-        height = hint.height()
-        box.widget.setFixedSize(width, height)
+        fill_message_box(box, container, min_width=520)
 
         def save() -> None:
             from ...core.validators import (

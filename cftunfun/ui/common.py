@@ -60,6 +60,56 @@ def _overlay_parent(parent: QWidget) -> QWidget:
     return parent.window() if parent is not None else parent
 
 
+def fill_message_box(box, container: QWidget, *, min_width: int = 520, pad: int = 24) -> None:
+    """把自定义内容装进 Fluent MessageBox，并按真实内容定尺寸。
+
+    为什么不能直接用 MessageBox 的默认尺寸逻辑——两个独立缺陷叠加：
+
+    1. `MessageBox.__init__` 末尾执行 `setFixedSize(...)`，尺寸按它自己的
+       `contentLabel.y() + height() + 105` 算。调用方是之后才插入自己的表单，
+       随后的 resize / setMinimumSize 全部被 fixed 挡住，widget 停在旧尺寸上。
+    2. MessageBox 的 vBoxLayout 四个边距都是 0，buttonGroup 下边缘就是
+       widget 下边缘（实测只差 1px）。150% DPI 下这 1px 被取整掉，按钮底部
+       和圆角边框直接消失。
+
+    所以这里先解掉 fixed，再补内边距，最后用布局跑完后的 sizeHint 定尺寸。
+    手工相加各项高度会漏项（实测少算 50px，把内容挤扁）。
+    """
+    from PySide6.QtWidgets import QSizePolicy, QVBoxLayout
+
+    box.contentLabel.hide()
+    box.vBoxLayout.removeWidget(box.contentLabel)
+    # 关键：先解除 __init__ 里那次 setFixedSize（它同时设了 min 与 max）
+    box.widget.setMinimumSize(0, 0)
+    box.widget.setMaximumSize(16777215, 16777215)
+    box.widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+
+    container.setMinimumWidth(min_width - pad * 2)
+    box.vBoxLayout.insertWidget(1, container)
+    box.vBoxLayout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
+
+    box.vBoxLayout.setContentsMargins(pad, pad, pad, pad)
+    box.vBoxLayout.setSpacing(8)
+    # buttonGroup 自带底色（浅色主题下是一块灰）。它原本贴住卡片下边缘充当
+    # 页脚，加了内边距后就成了卡片中间一个孤立的灰框。只让它透明——必须用
+    # ID 选择器限定作用域，裸 setStyleSheet 会级联到子按钮，把「取消」变灰底。
+    box.buttonGroup.setObjectName("cftunfunDialogButtons")
+    box.buttonGroup.setStyleSheet(
+        "QFrame#cftunfunDialogButtons { background: transparent; border: none; }"
+    )
+
+    # 让布局真正跑一遍，sizeHint 才是按当前字体算出来的
+    container.adjustSize()
+    if container.layout() is not None:
+        container.layout().activate()
+    box.vBoxLayout.activate()
+    if box.widget.layout() is not None:
+        box.widget.layout().activate()
+
+    hint = box.widget.sizeHint()
+    box.widget.setFixedSize(max(hint.width(), min_width), hint.height())
+
+
 def notify_success(parent: QWidget, title: str, content: str = "") -> None:
     InfoBar.success(title, content, orient=Qt.Orientation.Horizontal, isClosable=True, duration=3500, position=InfoBarPosition.BOTTOM_RIGHT, parent=_overlay_parent(parent))
 

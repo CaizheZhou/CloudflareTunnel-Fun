@@ -199,12 +199,12 @@ class TestButtonGroupBackground(_Base):
 
     def test_button_group_is_transparent(self):
         box = self._build(running=True)
-        self.assertEqual(box.buttonGroup.objectName(), "cftunfunEditButtons")
+        self.assertEqual(box.buttonGroup.objectName(), "cftunfunDialogButtons")
         sheet = box.buttonGroup.styleSheet()
         self.assertIn("transparent", sheet)
         # 必须用 ID 选择器限定作用域：裸 setStyleSheet 会级联到子按钮，
         # 把「取消」变成灰底（踩过一次）
-        self.assertIn("QFrame#cftunfunEditButtons", sheet)
+        self.assertIn("QFrame#cftunfunDialogButtons", sheet)
 
     def test_buttons_keep_their_own_style(self):
         """子按钮不受影响：保存仍是主色按钮，取消仍可见。"""
