@@ -156,6 +156,35 @@ def fetch_release_assets(tag: str) -> dict[str, dict]:
     return assets
 
 
+def _platform_badge(published: set[str]) -> str:
+    """按实际发布的平台生成徽章文案，避免只发 Windows 时还写「Windows | Linux」。
+
+    shields.io 的路径里空格与竖线要转义：`%20` 与 `%7C`。
+    """
+    has_win = any(a.startswith("cftunfun-windows-") for a in published)
+    has_linux = any(a.startswith("cftunfun-linux-") for a in published)
+    if has_win and has_linux:
+        return "Windows%20%7C%20Linux"
+    if has_win:
+        return "Windows"
+    if has_linux:
+        return "Linux"
+    return "Windows%20%7C%20Linux"
+
+
+def _platform_subtitle(published: set[str]) -> str:
+    """副标题里的平台列表同样跟着实际资产走。"""
+    has_win = any(a.startswith("cftunfun-windows-") for a in published)
+    has_linux = any(a.startswith("cftunfun-linux-") for a in published)
+    if has_win and has_linux:
+        return "Windows / Linux"
+    if has_win:
+        return "Windows"
+    if has_linux:
+        return "Linux"
+    return "Windows / Linux"
+
+
 def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None) -> str:
     version = tag.lstrip("v")
     since = previous_tag(tag, cwd=cwd)
@@ -204,7 +233,7 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
         "",
         # 徽标必须写在同一行，否则 Markdown 会渲染成多行
         (
-            '<img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D4?style=flat-square" alt="Platform">'
+            f'<img src="https://img.shields.io/badge/platform-{_platform_badge(published_assets)}-0078D4?style=flat-square" alt="Platform">'
             '&nbsp;'
             '<img src="https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python">'
             '&nbsp;'
@@ -213,7 +242,7 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
             '<img src="https://img.shields.io/badge/license-AGPL--3.0%20%2B%20Commercial-important?style=flat-square" alt="License">'
         ),
         "",
-        "<sub>Windows / Linux · Python 3.12 · PySide6 + Fluent Widgets · AGPL-3.0 + 商业授权</sub>",
+        f"<sub>{_platform_subtitle(published_assets)} · Python 3.12 · PySide6 + Fluent Widgets · AGPL-3.0 + 商业授权</sub>",
         "",
         "</div>",
         "",
