@@ -9,6 +9,7 @@ from .demo_server import DemoServer
 from .installer_service import InstallerService
 from .named_tunnel_service import NamedTunnelService
 from .quick_tunnel_service import QuickTunnelService
+from .token_check_service import TokenCheckService
 from .tunnel_manager_service import TunnelManagerService
 from .update_service import UpdateService
 
@@ -24,5 +25,7 @@ class ServiceBundle:
         self.named = NamedTunnelService(ctx)
         self.manager = TunnelManagerService(ctx)
         self.update = UpdateService(ctx)
+        # API Token 权限实测（卡在 Zone:Read 上时不再误报其它权限）
+        self.token_check = TokenCheckService(ctx)
         # 本地测试 Web 服务：给用户一个可直接穿透的演示页面（纯标准库）
         self.demo = DemoServer()

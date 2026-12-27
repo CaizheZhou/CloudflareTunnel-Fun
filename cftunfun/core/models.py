@@ -125,6 +125,9 @@ class ZoneInfo:
     id: str
     name: str
     status: str = "active"
+    # 该 Zone 所属账号；/accounts 需要 Account:Read，而 /zones 响应里直接带着
+    # account.id，所以从这里取——探测 Cloudflare Tunnel 权限时要用它拼路径
+    account_id: str = ""
 
 
 @dataclass
@@ -134,3 +137,41 @@ class DnsRecord:
     name: str
     content: str
     proxied: bool = False
+
+
+@dataclass
+class ScopeCheck:
+    """单项 Token 权限的实测结果。
+
+    Cloudflare 的 /user/tokens 需要 User API Tokens:Read 才能读取 Token 声明的
+    policies，普通 Token 拿不到（实测返回 403 code 9109）。所以权限只能实测：
+    对目标资源发一个只读请求，看 200 / 403 区分。
+    """
+
+    key: str  # zone_read / dns_edit / tunnel_edit
+    label: str  # 展示名，如 "Zone:Read"
+    purpose: str  # 该权限在本程序里用于什么
+    ok: bool = False
+    detail: str = ""  # 失败原因（已脱敏）
+
+
+@dataclass
+class TokenCheckResult:
+    """Token 检测汇总。"""
+
+    token_valid: bool = False
+    token_status: str = ""  # /user/tokens/verify 返回的 status，如 active
+    token_id: str = ""
+    error: str = ""
+    checks: list[ScopeCheck] = field(default_factory=list)
+    zone_count: int = 0
+    account_count: int = 0
+
+    @property
+    def all_ok(self) -> bool:
+        return self.token_valid and all(c.ok for c in self.checks)
+
+    @property
+    def missing(self) -> list[ScopeCheck]:
+        return [c for c in self.checks if not c.ok]
+

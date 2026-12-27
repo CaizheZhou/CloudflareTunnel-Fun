@@ -122,11 +122,13 @@ class CloudflareApi:
                 break
             for item in result:
                 if isinstance(item, dict) and item.get("id"):
+                    account = item.get("account")
                     zones.append(
                         ZoneInfo(
                             id=str(item["id"]),
                             name=str(item.get("name", "")).lower(),
                             status=str(item.get("status", "active")),
+                            account_id=str(account.get("id", "")) if isinstance(account, dict) else "",
                         )
                     )
             info = body.get("result_info", {}) if isinstance(body.get("result_info"), dict) else {}
@@ -202,6 +204,88 @@ class CloudflareApi:
         cancel: threading.Event | None = None,
     ) -> None:
         self._request("DELETE", f"/zones/{zone_id}/dns_records/{record_id}", token, cancel=cancel)
+
+    # ---------- Token 检测 ----------
+    def verify_token(
+        self, token: str, *, cancel: threading.Event | None = None
+    ) -> tuple[bool, str, str]:
+        """校验 Token 是否有效，返回 (是否有效, status, token_id)。
+
+        /user/tokens/verify 不需要任何权限即可调用，它只回答「Token 是否还活着」，
+        不会告诉你它能做什么——权限必须另行实测（见 probe_capability）。
+        这里不走 _request：_request 把 401/403 包装成权限提示，而此处 401
+        本身就是「Token 无效」这个结论。
+        """
+        if cancel is not None and cancel.is_set():
+            raise CloudflareApiError("操作已取消")
+        masker.register(token)
+        try:
+            response = self.session.get(
+                BASE_URL + "/user/tokens/verify",
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+            )
+        except requests.exceptions.Timeout as exc:
+            raise CloudflareApiError("网络超时，无法校验 Token，请稍后重试") from exc
+        except requests.exceptions.RequestException as exc:
+            raise CloudflareApiError(f"网络请求失败：{masker.mask(str(exc))}") from exc
+
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        if response.status_code == 200 and body.get("success"):
+            result = body.get("result") if isinstance(body.get("result"), dict) else {}
+            return True, str(result.get("status", "")), str(result.get("id", ""))
+        messages = [
+            str(e.get("message", "")) for e in body.get("errors", []) if isinstance(e, dict)
+        ]
+        detail = "；".join(m for m in messages if m) or f"HTTP {response.status_code}"
+        raise CloudflareApiError(f"Token 无效或已失效：{detail}", response.status_code)
+
+    def probe_capability(
+        self,
+        token: str,
+        path: str,
+        *,
+        cancel: threading.Event | None = None,
+    ) -> tuple[bool, int, str]:
+        """对某个只读端点发一次请求，用状态码判断权限是否具备。
+
+        返回 (是否具备权限, 状态码, 失败说明)。403 = 权限不足；其它非 2xx
+        归为「暂时无法确认」，也算不具备——避免把限流/网络抖动误报成有权限。
+        """
+        if cancel is not None and cancel.is_set():
+            raise CloudflareApiError("操作已取消")
+        masker.register(token)
+        try:
+            response = self.session.get(
+                BASE_URL + path,
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+            )
+        except requests.exceptions.Timeout:
+            return False, 0, "请求超时，无法确认权限"
+        except requests.exceptions.RequestException as exc:
+            return False, 0, f"网络错误：{masker.mask(str(exc))}"
+
+        if 200 <= response.status_code < 300:
+            return True, response.status_code, ""
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        codes = [
+            str(e.get("code", "")) for e in (body.get("errors", []) or []) if isinstance(e, dict)
+        ]
+        if response.status_code == 403:
+            joined = "/".join(c for c in codes if c)
+            return False, 403, "权限不足" + (f"（code {joined}）" if joined else "")
+        if response.status_code == 429:
+            return False, 429, "触发限流，请稍后重试"
+        return False, response.status_code, f"暂时无法确认（HTTP {response.status_code}）"
 
 
 def exact_cname_matches(records: list[DnsRecord], domain: str, uuid: str) -> list[DnsRecord]:
