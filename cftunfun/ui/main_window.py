@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import os
+import sys
+
 from PySide6.QtCore import QRect, QTimer, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFrame, QScrollArea, QSystemTrayIcon, QVBoxLayout, QWidget
-from qfluentwidgets import FluentIcon, FluentWindow, MessageBox, Theme, setTheme, setThemeColor
+from qfluentwidgets import FluentIcon, FluentWindow, MessageBox, setThemeColor
 
 from ..core.models import OpState
+from ..core.theme import ThemeManager
 from ..services.context import AppContext
 from .about import app_icon
 from .about_tab import AboutTab
-from .common import ACCENT, notify_error
+from .common import ACCENT, notify_error, refresh_theme_tree
 from .log_panel import BottomPanel
 from .settings_tab import SettingsTab
 from .signals import AppSignals
@@ -32,8 +36,12 @@ class MainWindow(FluentWindow):
         self.controller = OperationController(ctx, self)
         self._force_exit = False
 
-        setTheme(Theme.DARK)
         setThemeColor(ACCENT)
+        # 主题由用户偏好决定（默认跟随系统）
+        self.theme = ThemeManager(ctx.settings, self)
+        ctx.theme = self.theme
+        self.theme.restore()
+        self.theme.changed.connect(self._on_theme_changed)
         self.setWindowIcon(app_icon())
         self.setMicaEffectEnabled(True)
         self.setWindowTitle("CftunFun · Cloudflare Tunnel 桌面工具")
@@ -84,16 +92,69 @@ class MainWindow(FluentWindow):
         # 第二个实例启动时唤起本窗口（单实例通道）
         if instance is not None:
             instance.activation_requested.connect(self._on_activation_requested)
+            instance.shutdown_requested.connect(self._on_shutdown_requested)
 
         QTimer.singleShot(0, self._startup_detect)
         # 启动后延迟检查更新，避免与启动检测抢占带宽和日志
         QTimer.singleShot(4000, self._startup_update_check)
+
+        # 开机自启动且用户选择「自动最小化到托盘」：静默驻留托盘
+        if self._is_autostart_launch() and self.ctx.settings.get("autostart_minimize_to_tray"):
+            QTimer.singleShot(600, self._start_hidden)
+
+    def _start_hidden(self) -> None:
+        """启动后直接隐藏到托盘，并在通知里说明如何唤回。"""
+        if not self.tray.tray.isVisible():
+            return
+        self.hide()
+        self.ctx.log_bus.info("开机自启动：已最小化到系统托盘")
+        self.tray.notify(
+            "CftunFun 已在后台运行",
+            "由开机自启动启动，已驻留托盘。双击托盘图标或右键「显示主窗口」可打开。",
+            QSystemTrayIcon.MessageIcon.Information,
+        )
 
     def _startup_update_check(self) -> None:
         """启动静默检查更新；失败只记日志，不打扰用户。"""
         if not self.ctx.settings.get("check_update_on_startup"):
             return
         self.settings_tab.update_panel.check(silent=True)
+
+    def _on_theme_changed(self, _palette) -> None:
+        """主题切换后刷新自定义样式（Mica 与 Fluent 控件由 setTheme 处理）。"""
+        for tab in (
+            self.quick_tab,
+            self.named_tab,
+            self.account_tab,
+            self.manager_tab,
+            self.settings_tab,
+            self.about_tab,
+        ):
+            refresh_theme_tree(tab)
+        self.bottom_panel.refresh_theme()
+        self.setMicaEffectEnabled(True)
+
+    def _on_shutdown_requested(self) -> None:
+        """另一个实例要求接管：清理后退出，让出锁。"""
+        self.ctx.log_bus.info("新实例请求接管，正在退出当前实例 ...")
+        self._force_exit = True
+        self.close()
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.quit()
+
+    def _is_autostart_launch(self) -> bool:
+        """判断本次启动是否来自开机自启动（注册表命令与当前进程一致）。"""
+        try:
+            from ..core import autostart
+
+            registered = autostart.registered_command()
+            if not registered:
+                return False
+            current = os.path.abspath(sys.executable).lower()
+            return current in registered.lower()
+        except Exception:
+            return False
 
     def _on_activation_requested(self) -> None:
         """已有实例被再次启动：把窗口提到前台。"""

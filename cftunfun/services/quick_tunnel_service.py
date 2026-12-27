@@ -6,6 +6,7 @@ import threading
 import time
 from typing import Callable
 
+from ..core.failure_diagnosis import diagnose
 from ..core.port_probe import probe_local_port
 from ..core.validators import extract_quick_url, validate_host_header, validate_port
 from ..infra.process_runner import ManagedProcess, ProcessError
@@ -27,6 +28,10 @@ class QuickTunnelService:
         host = validate_host_header(host_value)
         binary = self.ctx.require_binary()
         self.ctx.cli.ensure_capabilities(self.ctx.binary_status, require_host_header=bool(host))
+
+        # 记住本次使用的端口与 Host 头，下次打开程序自动回填
+        self._remember_last_inputs(port, host)
+
         # 启动前预检本地端口：无监听时提前给出可读提示，而不是等 cloudflared 超时
         if self.ctx.settings.get("check_port_before_start"):
             probe = probe_local_port(port)
@@ -34,13 +39,18 @@ class QuickTunnelService:
                 self.ctx.log_bus.info(f"端口预检通过：{probe.detail}")
             else:
                 self.ctx.log_bus.warn(f"端口预检未通过：{probe.detail}；仍按用户操作继续启动")
+
         args = self.ctx.cli.quick_tunnel_args(port, host)
         self.ctx.log_bus.info(f"启动快速隧道 → 本地端口 {port}" + (f"，Host 头 {host}" if host else ""))
 
         url_holder: list[str] = []
         url_event = threading.Event()
+        # cloudflared 全部输出留在内存里，失败时用于诊断（不依赖日志面板）
+        output_tail: list[str] = []
 
         def on_line(line: str) -> None:
+            if len(output_tail) < 400:
+                output_tail.append(line)
             found = extract_quick_url(line)
             if found and not url_event.is_set():
                 url_holder.append(found)
@@ -76,14 +86,33 @@ class QuickTunnelService:
         proc.stop()
         self.ctx.quick_process = None
         self.ctx.quick_url = ""
-        reason = "超时未解析出 trycloudflare.com 临时地址"
-        if not proc.running:
-            reason = f"cloudflared 进程提前退出（退出码 {proc.popen.returncode}）"
-        self.ctx.log_bus.error(
-            f"快速隧道启动失败：{reason}。"
-            f"程序不会替你启动本地 HTTP 服务，请确认 {port} 端口已有服务监听"
+
+        exit_note = f"cloudflared 退出码 {proc.popen.returncode}" if not proc.running else "超时未拿到地址"
+        text = "\n".join(output_tail)
+        diagnosis = diagnose(text, port=port)
+        if diagnosis is not None:
+            # 命中已知错误模式：按真实原因报告，不再误报端口问题
+            self.ctx.log_bus.error(f"快速隧道启动失败：{diagnosis.title}（{exit_note}）")
+            for line in diagnosis.detail.splitlines():
+                self.ctx.log_bus.warn(line)
+            raise ProcessError(f"{diagnosis.title}：{diagnosis.detail}")
+
+        reason = "超时未解析出 trycloudflare.com 临时地址" if proc.running else f"cloudflared 进程提前退出（退出码 {proc.popen.returncode}）"
+        self.ctx.log_bus.error(f"快速隧道启动失败：{reason}（原因未识别，详见上方 cloudflared 输出）")
+        raise ProcessError(
+            f"{reason}；未能识别具体原因，请查看运行日志中 [quick-tunnel] 开头的输出"
         )
-        raise ProcessError(f"{reason}；请确认本地 {port} 端口已有 HTTP 服务监听（程序不会替你启动本地服务）")
+
+    def _remember_last_inputs(self, port: int, host: str) -> None:
+        """把本次使用的端口/Host 头写回设置，下次启动自动回填。"""
+        try:
+            if self.ctx.settings.get("last_port") != port:
+                self.ctx.settings.set("last_port", port)
+            if self.ctx.settings.get("last_host_header") != host:
+                self.ctx.settings.set("last_host_header", host)
+        except OSError as exc:
+            # 写配置失败不该阻止隧道启动
+            self.ctx.log_bus.warn(f"保存上次输入失败（不影响本次启动）：{exc}")
 
     def stop(self) -> None:
         proc = self.ctx.quick_process

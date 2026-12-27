@@ -198,16 +198,38 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
     ]
 
     # ---- 下载区（最重要的信息放最前）----
+    platform_rows = [
+        ("cftunfun-windows-x64.exe", "Windows 64 位（绝大多数电脑）", True),
+        ("cftunfun-windows-arm64.exe", "Windows on ARM（骁龙笔记本）", False),
+        ("cftunfun-linux-x64", "Linux x86_64", False),
+        ("cftunfun-linux-arm64", "Linux ARM64", False),
+        ("cftunfun-macos-universal", "macOS（Intel 与 Apple Silicon 通用）", False),
+    ]
     rows = [
         "## 📦 下载",
         "",
-        "| 文件 | 说明 |",
+        "| 平台 | 文件 |",
         "| --- | --- |",
-        f'| **[cftunfun.exe]({dl}/cftunfun.exe)** | Windows 单文件版，双击即用（{size_mb}） |',
     ]
+    for asset, label, primary in platform_rows:
+        if asset not in published_assets:
+            continue
+        name = f"**{asset}**" if primary else asset
+        rows.append(f"| {label} | [{name}]({dl}/{asset}) |")
+    if not any(a in published_assets for a, _, _ in platform_rows):
+        # 旧版本只有单一资产
+        rows.append(
+            f"| Windows 单文件版 | **[cftunfun.exe]({dl}/cftunfun.exe)**（{size_mb}） |"
+        )
     # 只列出该版本真实发布的附件，避免给出 404 链接
-    if "cftunfun.exe.sha256" in published_assets:
-        rows.append(f'| [cftunfun.exe.sha256]({dl}/cftunfun.exe.sha256) | 校验文件 |')
+    rows.append("")
+    rows.append(
+        "> [!NOTE]"
+    )
+    rows.append(
+        "> 32 位 Windows 系统不在支持范围（PySide6 不提供 win32 轮子）；"
+        "Windows 11 已不支持 32 位系统。每个文件旁边都有同名 `.sha256` 校验文件。"
+    )
     if "latest.json" in published_assets:
         rows.append(f'| [latest.json]({dl}/latest.json) | 版本清单（自动更新使用） |')
     rows.append("")

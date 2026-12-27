@@ -14,6 +14,7 @@ from typing import Callable
 
 import requests
 
+from ..core import platform_info
 from ..core.log_bus import LogBus
 from ..core.models import BinaryStatus, Capabilities
 from ..core.platform_paths import PlatformPaths, tighten_file
@@ -315,7 +316,8 @@ class CloudflaredCli:
                 self.log_bus.ok("winget 安装完成")
                 return
             self.log_bus.warn("winget 安装失败，回退下载官方 Windows 二进制 ...")
-        arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "amd64"
+        arch = platform_info.current().cloudflared_arch
+        self.log_bus.info(f"按 {platform_info.current().display} 下载 cloudflared-windows-{arch}")
         self._download_binary(
             f"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-{arch}.exe",
             self.paths.bin_dir / "cloudflared.exe",
@@ -337,10 +339,15 @@ class CloudflaredCli:
 
     def _install_linux(self, *, cancel: threading.Event | None = None) -> None:
         machine = platform.machine().lower()
-        arch_map = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64", "armv7l": "armhf"}
-        arch = arch_map.get(machine)
-        if not arch:
-            raise ProcessError(f"当前架构 {machine} 无对应的官方 cloudflared 二进制")
+        info = platform_info.current()
+        if info.arch == platform_info.ARCH_UNKNOWN:
+            # armv7l 等 32 位 ARM 走官方 armhf 包
+            if machine in ("armv7l", "armv6l"):
+                arch = "armhf"
+            else:
+                raise ProcessError(f"当前架构 {machine} 无对应的官方 cloudflared 二进制")
+        else:
+            arch = info.cloudflared_arch
         target = self.paths.home / ".local" / "bin" / "cloudflared"
         self._download_binary(
             f"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{arch}",

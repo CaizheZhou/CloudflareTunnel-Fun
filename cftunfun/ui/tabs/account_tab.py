@@ -18,6 +18,7 @@ from qfluentwidgets import (
 )
 
 from ...core.models import OpState
+from ...core.theme import palette
 from ..common import DANGER, SUCCESS, WARNING, PageHeader, SectionCard, StatusPill, notify_error, notify_success, notify_warning
 
 
@@ -57,7 +58,7 @@ class AccountTab(QWidget):
         cert_card.body.addWidget(self.login_btn)
         cert_note = BodyLabel("点击后请在浏览器中选择要授权的 Cloudflare 账户与域名；授权输出进入底部日志，程序不会读取或打印 cert.pem 内容。", self)
         cert_note.setWordWrap(True)
-        cert_note.setStyleSheet("color: rgba(255,255,255,0.5);")
+        cert_note.setStyleSheet(f"color: {palette().text_secondary};")
         cert_card.body.addWidget(cert_note)
         cert_card.body.addStretch(1)
         row.addWidget(cert_card, 1)

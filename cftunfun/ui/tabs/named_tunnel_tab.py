@@ -15,6 +15,7 @@ from qfluentwidgets import (
 
 from ...core.models import OpState
 from ...core.validators import validate_fqdn, validate_host_header, validate_port, validate_tunnel_name
+from ...core.theme import palette
 from ..common import ACCENT, SUCCESS, WARNING, PageHeader, SectionCard, StatusPill, notify_error, notify_success
 
 
@@ -108,10 +109,7 @@ class NamedTunnelTab(QWidget):
         self.preview_label = CaptionLabel("", self)
         self.preview_label.setWordWrap(True)
         self.preview_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.preview_label.setStyleSheet(
-            "background: rgba(0,0,0,0.25); border-radius: 6px; padding: 10px 12px;"
-            "font-family: 'Cascadia Code', 'Consolas', monospace; color: #8AB4F8;"
-        )
+        self.preview_label.setStyleSheet(self._preview_qss())
         preview_card.body.addWidget(self.preview_label)
         outer.addWidget(preview_card)
         for widget in (self.name_edit, self.domain_edit, self.port_edit, self.host_edit):
@@ -122,7 +120,7 @@ class NamedTunnelTab(QWidget):
         self.step_labels: list[QLabel] = []
         for index, text in enumerate(_STEPS, 1):
             label = QLabel(f"{index}. {text}", self)
-            label.setStyleSheet("color: rgba(255,255,255,0.45); padding: 3px 0;")
+            label.setStyleSheet(f"color: {palette().text_secondary}; padding: 3px 0;")
             steps_card.body.addWidget(label)
             self.step_labels.append(label)
         outer.addWidget(steps_card)
@@ -180,12 +178,12 @@ class NamedTunnelTab(QWidget):
         for index, text in enumerate(_STEPS):
             if str(index + 1) in stage_text and "步骤" in stage_text:
                 for j in range(index):
-                    self.step_labels[j].setStyleSheet("color: #30C85E; padding: 3px 0;")
-                self.step_labels[index].setStyleSheet("color: #6CB6FF; font-weight: 600; padding: 3px 0;")
+                    self.step_labels[j].setStyleSheet(f"color: {palette().success}; padding: 3px 0;")
+                self.step_labels[index].setStyleSheet(f"color: {palette().accent}; font-weight: 600; padding: 3px 0;")
                 break
         if "已在 GUI 内启动" in stage_text or "系统服务/开机自启安装成功" in stage_text:
             for label in self.step_labels:
-                label.setStyleSheet("color: #30C85E; padding: 3px 0;")
+                label.setStyleSheet(f"color: {palette().success}; padding: 3px 0;")
 
     def _submit(self) -> None:
         def work(cancel):
@@ -212,3 +210,14 @@ class NamedTunnelTab(QWidget):
             notify_error(self, "命名隧道创建失败", msg)
 
         self.controller.run(OpState.CREATING, work, on_success=ok, on_error=err)
+
+    def _preview_qss(self) -> str:
+        p = palette()
+        return (
+            f"background: {p.code_bg}; border-radius: 6px; padding: 10px 12px;"
+            f"font-family: 'Cascadia Code', 'Consolas', monospace; color: {p.cmd_text};"
+        )
+
+    def refresh_theme(self) -> None:
+        if hasattr(self, "preview_label"):
+            self.preview_label.setStyleSheet(self._preview_qss())

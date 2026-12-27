@@ -1,4 +1,4 @@
-"""Fluent 风格公共组件与样式常量。"""
+"""Fluent 风格公共组件与样式常量（颜色取自当前主题调色板）。"""
 
 from __future__ import annotations
 
@@ -17,23 +17,36 @@ from qfluentwidgets import (
     setFont,
 )
 
-from ..core.models import LogLevel
+from ..core.theme import palette
 
+# 固定强调色（不随主题变化，保证品牌一致）
 ACCENT = "#0A84FF"
 SUCCESS = "#30C85E"
 WARNING = "#F5A623"
 DANGER = "#FF5C5C"
 
-CARD_QSS = """
-SimpleCardWidget, CardWidget {
-    background-color: rgba(255, 255, 255, 0.045);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+
+def current_palette():
+    """当前主题调色板；界面在主题切换后重新调用以刷新颜色。"""
+    return palette()
+
+
+def card_qss() -> str:
+    p = palette()
+    return f"""
+SimpleCardWidget, CardWidget {{
+    background-color: {p.card_bg};
+    border: 1px solid {p.card_border};
     border-radius: 12px;
-}
-SimpleCardWidget:hover, CardWidget:hover {
-    border: 1px solid rgba(255, 255, 255, 0.14);
-}
+}}
+SimpleCardWidget:hover, CardWidget:hover {{
+    border: 1px solid {p.card_border_hover};
+}}
 """
+
+
+# 兼容旧引用：模块级常量取导入时的主题
+CARD_QSS = card_qss()
 
 
 def notify_success(parent: QWidget, title: str, content: str = "") -> None:
@@ -67,7 +80,7 @@ class SectionCard(QWidget):
         from qfluentwidgets import SimpleCardWidget
 
         self.card = SimpleCardWidget(self)
-        self.card.setStyleSheet(CARD_QSS)
+        self.card.setStyleSheet(card_qss())
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.card)
@@ -98,6 +111,9 @@ class SectionCard(QWidget):
         self.body.setSpacing(12)
         layout.addLayout(self.body)
 
+    def refresh_theme(self) -> None:
+        self.card.setStyleSheet(card_qss())
+
 
 class PageHeader(QWidget):
     def __init__(self, title: str, subtitle: str, parent: QWidget | None = None) -> None:
@@ -109,9 +125,16 @@ class PageHeader(QWidget):
         setFont(t, 24, QFont.Weight.Bold)
         s = BodyLabel(subtitle, self)
         s.setWordWrap(True)
-        s.setStyleSheet("color: rgba(255,255,255,0.58);")
+        self._subtitle = s
+        self._apply_subtitle_color()
         layout.addWidget(t)
         layout.addWidget(s)
+
+    def _apply_subtitle_color(self) -> None:
+        self._subtitle.setStyleSheet(f"color: {palette().text_secondary};")
+
+    def refresh_theme(self) -> None:
+        self._apply_subtitle_color()
 
 
 class StatusPill(QWidget):
@@ -128,7 +151,7 @@ class StatusPill(QWidget):
         layout.setSpacing(7)
         layout.addWidget(self.dot)
         layout.addWidget(self.label)
-        self.setStyleSheet("background-color: rgba(255,255,255,0.06); border-radius: 10px;")
+        self.setStyleSheet("background-color: rgba(128,128,128,0.16); border-radius: 10px;")
 
     def set_status(self, text: str, color: str = ACCENT) -> None:
         self.label.setText(text)
@@ -136,23 +159,35 @@ class StatusPill(QWidget):
 
 
 class LogHighlighter(QSyntaxHighlighter):
-    _COLORS = {
-        LogLevel.OK: QColor(SUCCESS),
-        LogLevel.WARN: QColor(WARNING),
-        LogLevel.ERROR: QColor(DANGER),
-        LogLevel.CMD: QColor("#8AB4F8"),
-    }
-
     def highlightBlock(self, text: str) -> None:
-        for prefix, color in (
-            ("[OK]", self._COLORS[LogLevel.OK]),
-            ("[WARN]", self._COLORS[LogLevel.WARN]),
-            ("[ERROR]", self._COLORS[LogLevel.ERROR]),
-            ("[CMD]", self._COLORS[LogLevel.CMD]),
-        ):
+        p = palette()
+        colors = {
+            "[OK]": QColor(p.success),
+            "[WARN]": QColor(p.warning),
+            "[ERROR]": QColor(p.danger),
+            "[CMD]": QColor(p.cmd_text),
+        }
+        for prefix, color in colors.items():
             if text.startswith(prefix) or f" {prefix}" in text:
                 fmt = QTextCharFormat()
                 fmt.setForeground(color)
                 index = text.find(prefix)
                 self.setFormat(index, len(prefix), fmt)
                 break
+
+
+def refresh_theme_tree(root: QWidget) -> None:
+    """主题切换后递归刷新页面内的自定义样式。"""
+    for widget in [root, *root.findChildren(QWidget)]:
+        hook = getattr(widget, "refresh_theme", None)
+        if callable(hook):
+            try:
+                hook()
+            except Exception:
+                pass
+    highlighter = getattr(root, "highlighter", None)
+    if highlighter is not None:
+        try:
+            highlighter.rehighlight()
+        except Exception:
+            pass

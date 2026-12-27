@@ -27,6 +27,7 @@ from ..core.log_bus import MAX_LOG_LINES
 from ..core.models import LogEntry, LogLevel
 from ..core.secret_masker import masker
 from ..services.context import AppContext
+from ..core.theme import palette
 from .common import ACCENT, DANGER, SUCCESS, LogHighlighter, StatusPill, notify_error, notify_success, notify_info
 
 _LEVEL_LABELS = ["全部级别", "信息", "成功", "警告", "错误", "命令"]
@@ -65,7 +66,7 @@ class BottomPanel(QWidget):
         self._unsubscribe = ctx.log_bus.subscribe(lambda e: self._bridge.entry.emit(e))
 
         self.setObjectName("bottomPanel")
-        self.setStyleSheet("BottomPanel { border-top: 1px solid rgba(255,255,255,0.08); background: rgba(0,0,0,0.14); }")
+        self._apply_styles()
         self.setMinimumHeight(196)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 10, 20, 14)
@@ -132,11 +133,7 @@ class BottomPanel(QWidget):
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(MAX_LOG_LINES)
         self.log_view.setObjectName("logView")
-        self.log_view.setStyleSheet(
-            "QPlainTextEdit { background: rgba(0,0,0,0.28); border: 1px solid rgba(255,255,255,0.08);"
-            " border-radius: 8px; padding: 8px 10px; font-family: 'Cascadia Code', 'Consolas', monospace;"
-            " font-size: 12px; color: rgba(255,255,255,0.88); }"
-        )
+        self.log_view.setStyleSheet(self._log_qss())
         self.highlighter = LogHighlighter(self.log_view.document())
         self.log_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout.addWidget(self.log_view)
@@ -379,6 +376,28 @@ class BottomPanel(QWidget):
         if collapsed:
             self.setMaximumHeight(self.sizeHint().height())
         self.updateGeometry()
+
+    def _log_qss(self) -> str:
+        p = palette()
+        return (
+            f"QPlainTextEdit {{ background: {p.log_bg}; border: 1px solid {p.log_border};"
+            " border-radius: 8px; padding: 8px 10px; font-family: 'Cascadia Code', 'Consolas', monospace;"
+            f" font-size: 12px; color: {p.log_text}; }}"
+        )
+
+    def _apply_styles(self) -> None:
+        p = palette()
+        self.setStyleSheet(
+            f"BottomPanel {{ border-top: 1px solid {p.panel_border}; background: {p.panel_bg}; }}"
+        )
+        if hasattr(self, "log_view"):
+            self.log_view.setStyleSheet(self._log_qss())
+
+    def refresh_theme(self) -> None:
+        """主题切换后重绘自定义样式。"""
+        self._apply_styles()
+        if hasattr(self, "highlighter"):
+            self.highlighter.rehighlight()
 
     def closeEvent(self, event) -> None:
         if hasattr(self, "_unsubscribe"):

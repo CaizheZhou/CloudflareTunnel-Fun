@@ -16,7 +16,22 @@ from qfluentwidgets import (
 )
 
 from ...core.models import OpState
+from ...core.theme import palette
 from ..common import DANGER, SUCCESS, WARNING, PageHeader, SectionCard, StatusPill, notify_error, notify_info, notify_success, notify_warning
+
+
+def _table_qss() -> str:
+    p = palette()
+    line = "rgba(128,128,128,0.20)" if not p.dark else "rgba(255,255,255,0.06)"
+    head = "rgba(0,0,0,0.05)" if not p.dark else "rgba(255,255,255,0.05)"
+    return (
+        f"QTableWidget {{ background: transparent; border: none; gridline-color: {line};"
+        f" font-size: 12px; color: {p.text_primary}; }}"
+        f"QHeaderView::section {{ background: {head}; border: none; padding: 8px;"
+        f" color: {p.text_secondary}; font-weight: 600; }}"
+        f"QTableWidget::item {{ padding: 7px 8px; border-bottom: 1px solid {line}; }}"
+        "QTableWidget::item:selected { background: rgba(10,132,255,0.25); }"
+    )
 
 
 def _style_table(table: QTableWidget) -> None:
@@ -26,14 +41,7 @@ def _style_table(table: QTableWidget) -> None:
     table.setAlternatingRowColors(True)
     table.verticalHeader().setVisible(False)
     table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-    table.setStyleSheet(
-        "QTableWidget { background: transparent; border: none; gridline-color: rgba(255,255,255,0.06);"
-        " font-size: 12px; color: rgba(255,255,255,0.88); }"
-        "QHeaderView::section { background: rgba(255,255,255,0.05); border: none; padding: 8px;"
-        " color: rgba(255,255,255,0.65); font-weight: 600; }"
-        "QTableWidget::item { padding: 7px 8px; border-bottom: 1px solid rgba(255,255,255,0.05); }"
-        "QTableWidget::item:selected { background: rgba(10,132,255,0.25); }"
-    )
+    table.setStyleSheet(_table_qss())
 
 
 def _parse_cloud_list(text: str) -> list[list[str]]:
@@ -343,3 +351,8 @@ class TunnelManagerTab(QWidget):
             notify_error(self, "删除失败", msg)
 
         self.controller.run(OpState.DELETING, work, on_success=ok, on_error=err)
+
+    def refresh_theme(self) -> None:
+        for table in (getattr(self, "cloud_table", None), getattr(self, "local_table", None)):
+            if table is not None:
+                table.setStyleSheet(_table_qss())

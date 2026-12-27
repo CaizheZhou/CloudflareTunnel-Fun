@@ -8,10 +8,47 @@ on:
 permissions:
   contents: write
 
+# 构建矩阵说明
+# ----------------
+# PySide6 只提供 win_amd64 / win_arm64 / manylinux_x86_64 / manylinux_aarch64 /
+# macosx universal2 六种轮子，没有 win32(x86)。因此：
+#   * Windows x86（32 位系统）无法原生支持——Windows 11 已不支持 32 位系统，
+#     32 位 Windows 10 用户请使用 windows-x64 包（可通过 WOW64 运行）。
+#   * macOS 的 universal2 包同时覆盖 Intel 与 Apple Silicon，只发一个。
 jobs:
-  build-release:
-    name: Build & Publish Release
-    runs-on: windows-latest
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            asset: cftunfun-windows-x64.exe
+            python: "3.12"
+            pyinstaller_args: ""
+          - name: windows-arm64
+            os: windows-11-arm
+            asset: cftunfun-windows-arm64.exe
+            python: "3.12"
+            pyinstaller_args: ""
+          - name: linux-x64
+            os: ubuntu-latest
+            asset: cftunfun-linux-x64
+            python: "3.12"
+            pyinstaller_args: ""
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            asset: cftunfun-linux-arm64
+            python: "3.12"
+            pyinstaller_args: ""
+          - name: macos-universal
+            os: macos-latest
+            asset: cftunfun-macos-universal
+            python: "3.12"
+            pyinstaller_args: "--target-arch universal2"
+
     steps:
       # fetch-depth: 0 必需——生成 changelog 要遍历 tag 与提交历史
       - uses: actions/checkout@v5
@@ -20,11 +57,13 @@ jobs:
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
           cache: pip
 
       - name: Install dependencies
-        run: pip install -r requirements.txt pyinstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
@@ -49,51 +88,120 @@ jobs:
           open(p, "w", encoding="utf-8").write(s)
           print(f"version_info.txt synced to {v}")
 
-      - name: Build EXE
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
         run: >
           pyinstaller --noconfirm --clean --onefile --windowed
           --name cftunfun --icon assets/cftunfun.ico
           --version-file version_info.txt
+          ${{ matrix.pyinstaller_args }}
           --collect-all qfluentwidgets main.py
 
-      - name: Generate checksum and manifest
+      - name: Build (Unix)
+        if: runner.os != 'Windows'
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed
+          --name cftunfun --icon assets/cftunfun.ico
+          ${{ matrix.pyinstaller_args }}
+          --collect-all qfluentwidgets main.py
+
+      - name: Rename artifact (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $h = (Get-FileHash dist/cftunfun.exe -Algorithm SHA256).Hash.ToLower()
-          "$h  cftunfun.exe" | Out-File -Encoding ascii dist/cftunfun.exe.sha256
-          $size = (Get-Item dist/cftunfun.exe).Length
-          $shaSize = (Get-Item dist/cftunfun.exe.sha256).Length
-          $tag = "${{ github.ref_name }}"
-          $ver = $tag.TrimStart('v')
-          $base = "https://github.com/${{ github.repository }}/releases/download/$tag"
-          $manifest = [ordered]@{
-            schema     = 1
-            version    = $ver
-            tag        = $tag
-            notes      = (git log -1 --pretty=%B)
-            published  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-            repository = "${{ github.repository }}"
-            assets     = [ordered]@{
-              "cftunfun.exe" = [ordered]@{
-                size   = $size
-                sha256 = $h
-                url    = "$base/cftunfun.exe"
+          Move-Item dist/cftunfun.exe "dist/${{ matrix.asset }}"
+          Get-ChildItem dist
+
+      - name: Rename artifact (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mv dist/cftunfun "dist/${{ matrix.asset }}"
+          chmod +x "dist/${{ matrix.asset }}"
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums and manifest
+        shell: python
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          import datetime
+          import hashlib, json, os, pathlib, subprocess
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          ver = tag.lstrip("v")
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          dist = pathlib.Path("dist")
+
+          # 每个平台文件单独一份 .sha256
+          assets = {}
+          for f in sorted(dist.iterdir()):
+              if not f.is_file() or f.suffix == ".sha256":
+                  continue
+              data = f.read_bytes()
+              digest = hashlib.sha256(data).hexdigest()
+              f.with_suffix(f.suffix + ".sha256").write_text(
+                  f"{digest}  {f.name}\n", encoding="ascii"
+              )
+              assets[f.name] = {"size": len(data), "sha256": digest, "url": f"{base}/{f.name}"}
+              assets[f.name + ".sha256"] = {
+                  "size": len((f"{digest}  {f.name}\n").encode()),
+                  "url": f"{base}/{f.name}.sha256",
               }
-              "cftunfun.exe.sha256" = [ordered]@{
-                size = $shaSize
-                url  = "$base/cftunfun.exe.sha256"
-              }
-            }
+
+          # 兼容旧版自动更新逻辑：latest.json 的 assets 里必须有 cftunfun.exe
+          # 这个键。它指向当前平台（x64）的资产，作为默认下载目标。
+          primary = assets.get("cftunfun-windows-x64.exe")
+          if primary:
+              assets["cftunfun.exe"] = dict(primary)
+
+          manifest = {
+              "schema": 1,
+              "version": ver,
+              "tag": tag,
+              "notes": subprocess.run(["git", "log", "-1", "--pretty=%B"],
+                                      capture_output=True, text=True).stdout.strip(),
+              "published": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "repository": repo,
+              "default": "cftunfun-windows-x64.exe",
+              "assets": assets,
           }
-          $manifest | ConvertTo-Json -Depth 6 | Out-File -Encoding utf8 dist/latest.json
-          Get-Content dist/latest.json
+          (dist / "latest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+          )
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
 
       - name: Render release body
         shell: python
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          import os, sys, subprocess
+          import os, sys
           sys.argv = ["render", "--tag", os.environ["TAG"],
                       "--manifest", "dist/latest.json",
                       "--out", "dist/release_body.md"]
@@ -105,9 +213,6 @@ jobs:
         with:
           name: "CftunFun ${{ github.ref_name }}"
           body_path: dist/release_body.md
-          files: |
-            dist/cftunfun.exe
-            dist/cftunfun.exe.sha256
-            dist/latest.json
+          files: dist/*
           draft: false
           prerelease: false

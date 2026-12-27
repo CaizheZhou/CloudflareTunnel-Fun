@@ -24,6 +24,7 @@ from qfluentwidgets import (
 from ...core.models import OpState
 from ...core.port_probe import probe_local_port
 from ...core.validators import validate_host_header, validate_port
+from ...core.theme import palette
 from ..common import ACCENT, SUCCESS, WARNING, PageHeader, SectionCard, StatusPill, notify_error, notify_info, notify_success, notify_warning
 
 
@@ -64,7 +65,7 @@ class QuickTunnelTab(QWidget):
 
         self.url_label = QLabel("尚未启动", self)
         self.url_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.url_label.setStyleSheet("color: rgba(255,255,255,0.35); padding: 8px 0;")
+        self.url_label.setStyleSheet(self._url_qss(active=False))
         setFont(self.url_label, 26, QFont.Weight.Bold)
         hero.body.addWidget(self.url_label)
 
@@ -136,10 +137,7 @@ class QuickTunnelTab(QWidget):
         self.cmd_preview = CaptionLabel("", self)
         self.cmd_preview.setWordWrap(True)
         self.cmd_preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.cmd_preview.setStyleSheet(
-            "background: rgba(0,0,0,0.25); border-radius: 6px; padding: 8px 10px;"
-            "font-family: 'Cascadia Code', 'Consolas', monospace; color: #8AB4F8;"
-        )
+        self.cmd_preview.setStyleSheet(self._cmd_qss())
         form_card.body.addWidget(CaptionLabel("启动命令预览（实际执行的参数）", self))
         form_card.body.addWidget(self.cmd_preview)
         self.port_edit.textChanged.connect(self._update_command_preview)
@@ -186,13 +184,47 @@ class QuickTunnelTab(QWidget):
         self._on_url("")
         self._on_state(OpState.IDLE)
 
-        # 从设置读取默认端口并预填
-        try:
-            default_port = int(self.ctx.settings.get("default_port") or 8088)
-        except (TypeError, ValueError):
-            default_port = 8088
-        self.port_edit.setText(str(default_port))
+        # 预填端口与 Host 头：优先上次实际使用的值，否则用默认端口
+        self.port_edit.setText(str(self._initial_port()))
+        self.host_edit.setText(self._initial_host())
         self._update_command_preview()
+
+    def _initial_port(self) -> int:
+        """上次使用的端口优先；未记录或已关闭记忆时用默认端口。"""
+        try:
+            if self.ctx.settings.get("remember_last_inputs"):
+                last = int(self.ctx.settings.get("last_port") or 0)
+                if 1 <= last <= 65535:
+                    return last
+            return int(self.ctx.settings.get("default_port") or 8088)
+        except (TypeError, ValueError, KeyError):
+            return 8088
+
+    def _initial_host(self) -> str:
+        try:
+            if self.ctx.settings.get("remember_last_inputs"):
+                return str(self.ctx.settings.get("last_host_header") or "")
+        except (KeyError, OSError):
+            pass
+        return ""
+
+    def _url_qss(self, *, active: bool) -> str:
+        p = palette()
+        color = p.accent if active else p.text_secondary
+        return f"color: {color}; padding: 8px 0;"
+
+    def _cmd_qss(self) -> str:
+        p = palette()
+        return (
+            f"background: {p.code_bg}; border-radius: 6px; padding: 8px 10px;"
+            f"font-family: 'Cascadia Code', 'Consolas', monospace; color: {p.cmd_text};"
+        )
+
+    def refresh_theme(self) -> None:
+        """主题切换后重绘自定义样式。"""
+        self.url_label.setStyleSheet(self._url_qss(active=bool(self.ctx.quick_url)))
+        if hasattr(self, "cmd_preview"):
+            self.cmd_preview.setStyleSheet(self._cmd_qss())
 
     def _update_command_preview(self) -> None:
         try:
@@ -250,7 +282,7 @@ class QuickTunnelTab(QWidget):
     def _on_url(self, url: str) -> None:
         if url:
             self.url_label.setText(url)
-            self.url_label.setStyleSheet("color: #6CB6FF; padding: 8px 0;")
+            self.url_label.setStyleSheet(self._url_qss(active=True))
             self.pill.set_status("运行中 · 临时地址有效", SUCCESS)
             self.copy_btn.setEnabled(True)
             self.open_btn.setEnabled(True)
@@ -260,7 +292,7 @@ class QuickTunnelTab(QWidget):
                 notify_success(self, "地址已自动复制", url)
         else:
             self.url_label.setText("尚未启动")
-            self.url_label.setStyleSheet("color: rgba(255,255,255,0.35); padding: 8px 0;")
+            self.url_label.setStyleSheet(self._url_qss(active=False))
             self.pill.set_status("未运行", WARNING)
             self.copy_btn.setEnabled(False)
             self.open_btn.setEnabled(False)

@@ -27,7 +27,37 @@ REPO = "CaizheZhou/CloudflareTunnel-Fun"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 MANIFEST_NAME = "latest.json"
 EXE_NAME = "cftunfun.exe"
-ALLOWED_ASSETS = {EXE_NAME, f"{EXE_NAME}.sha256", MANIFEST_NAME}
+MANIFEST_NAME = "latest.json"
+
+
+def asset_name_for_platform() -> str:
+    """当前平台对应的发布资产名。
+
+    Release 会按平台分别上传（cftunfun-windows-x64.exe 等）；
+    latest.json 里还保留一个 `cftunfun.exe` 键作为兼容默认值。
+    """
+    from ..core.platform_info import current
+
+    info = current()
+    if info.os_name == "windows":
+        return f"cftunfun-windows-{info.arch}.exe"
+    if info.os_name == "macos":
+        return "cftunfun-macos-universal"
+    return f"cftunfun-linux-{info.arch}"
+
+
+def _pick_asset(assets: dict) -> tuple[str, dict] | tuple[str, None]:
+    """在清单里挑出本平台资产；缺失时回退到 cftunfun.exe。"""
+    if not isinstance(assets, dict):
+        return "", None
+    name = asset_name_for_platform()
+    item = assets.get(name)
+    if isinstance(item, dict):
+        return name, item
+    fallback = assets.get(EXE_NAME)
+    if isinstance(fallback, dict):
+        return EXE_NAME, fallback
+    return name, None
 
 CONNECT_TIMEOUT = 6.0
 READ_TIMEOUT = 30.0
@@ -91,9 +121,13 @@ def _parse_manifest(data: dict[str, Any], page_url: str, channel: str) -> Update
     version = str(data.get("version", "")).strip()
     if not version:
         raise UpdateError("清单缺少 version 字段")
-    exe = data.get("assets", {}).get(EXE_NAME) if isinstance(data.get("assets"), dict) else None
+    asset_name, exe = _pick_asset(data.get("assets", {}))
     if not isinstance(exe, dict):
-        raise UpdateError(f"清单缺少 assets.{EXE_NAME}")
+        from ..core.platform_info import current
+
+        raise UpdateError(
+            f"清单中没有适用于当前平台（{current().display}）的资产：{asset_name}"
+        )
     sha = str(exe.get("sha256", "")).strip().lower()
     size = exe.get("size", 0)
     url = str(exe.get("url", "")).strip()
@@ -124,9 +158,20 @@ def _info_from_api(data: dict[str, Any], channel: str) -> UpdateInfo:
     if not tag:
         raise UpdateError("Release 响应缺少 tag_name")
     assets = data.get("assets") if isinstance(data.get("assets"), list) else []
-    exe_asset = next((a for a in assets if isinstance(a, dict) and a.get("name") == EXE_NAME), None)
+    wanted = asset_name_for_platform()
+    exe_asset = next(
+        (a for a in assets if isinstance(a, dict) and a.get("name") == wanted), None
+    )
     if exe_asset is None:
-        raise UpdateError(f"Release 中没有 {EXE_NAME} 资产")
+        exe_asset = next(
+            (a for a in assets if isinstance(a, dict) and a.get("name") == EXE_NAME), None
+        )
+    if exe_asset is None:
+        from ..core.platform_info import current
+
+        raise UpdateError(
+            f"Release 中没有适用于当前平台（{current().display}）的资产"
+        )
     digest = str(exe_asset.get("digest", "") or "")
     sha = digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else ""
     size = int(exe_asset.get("size", 0) or 0)
@@ -135,7 +180,7 @@ def _info_from_api(data: dict[str, Any], channel: str) -> UpdateInfo:
         # 缺少可信校验信息 → 明确拒绝，不提供「无校验安装」
         raise UpdateError(
             "Release 未提供可用的 SHA256 摘要，出于安全考虑拒绝自动更新；"
-            "请到 Release 页面手动下载并用 cftunfun.exe.sha256 校验"
+            "请到 Release 页面手动下载并核对对应的 .sha256 文件"
         )
     return UpdateInfo(
         version=normalize(tag),

@@ -16,10 +16,20 @@ from .platform_paths import tighten_file
 # 白名单：键 -> 默认值
 DEFAULTS: dict[str, Any] = {
     "close_to_tray": False,  # 关闭窗口时最小化到托盘
-    "default_port": 8088,  # 快速隧道默认端口
+    "default_port": 8088,  # 快速隧道默认端口（用户显式设定的基线）
+    "last_port": 0,  # 上次实际使用的端口（0 表示未记录，下次沿用上次值）
+    "last_host_header": "",  # 上次使用的 Host 请求头
+    "remember_last_inputs": True,  # 是否记住上次输入
     "check_port_before_start": True,  # 启动前检测本地端口是否有服务监听
     "check_update_on_startup": True,  # 启动时静默检查更新
     "skipped_version": "",  # 用户选择「跳过此版本」时记录
+    "theme": "system",  # 主题：system / light / dark
+    "autostart_minimize_to_tray": True,  # 开机自启动后是否自动最小化到托盘
+}
+
+# 字符串型设置的合法取值（超出范围回退默认）
+ENUMS: dict[str, tuple[str, ...]] = {
+    "theme": ("system", "light", "dark"),
 }
 
 
@@ -33,9 +43,15 @@ def _coerce(key: str, value: object) -> Any:
             number = int(value)  # type: ignore[arg-type]
         except (TypeError, ValueError):
             return default
+        if key in ("last_port",):
+            # 0 表示「未记录」，其余必须落在合法端口范围
+            return number if number == 0 or 1 <= number <= 65535 else default
         return number if 1 <= number <= 65535 else default
     if isinstance(default, str):
         text = "" if value is None else str(value)
+        allowed = ENUMS.get(key)
+        if allowed is not None:
+            return text if text in allowed else default
         return text[:64]
     return value
 
