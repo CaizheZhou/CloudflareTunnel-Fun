@@ -75,9 +75,9 @@ class UpdatePanel(QWidget):
             route = result.route
             detail = "；".join(p.label for p in route.probes)
             if result.update_available:
-                self.status.setText(f"发现新版本 {result.info.version} · {route.channel_name} · {detail}")
+                self.status.setText(f"发现新版本 {result.latest.version} · {route.channel_name} · {detail}")
                 self.status.setStyleSheet(f"color: {WARNING};")
-                if self.ctx.settings.get("skipped_version") != result.info.version:
+                if self.ctx.settings.get("skipped_version") != result.latest.version:
                     self._open_dialog(result)
             else:
                 self.status.setText(f"已是最新版本 {result.current} · {route.channel_name} · {detail}")
@@ -99,7 +99,7 @@ class UpdatePanel(QWidget):
             self.status.setStyleSheet(f"color: {WARNING};")
 
     def _open_dialog(self, result) -> None:
-        info = result.info
+        info = result.latest
         box = MessageBox(f"发现新版本 {info.version}", "", self.window())
         box.yesButton.setText("下载并安装")
         box.cancelButton.setText("稍后")

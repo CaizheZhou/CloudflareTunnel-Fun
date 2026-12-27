@@ -51,6 +51,7 @@ class OperationController(QObject):
     stateChanged = Signal(object)
     finished = Signal(object, bool)  # op_state, success
     rejected = Signal(object)  # 请求的操作因互斥锁被占用而未启动
+    callback_failed = Signal(str)  # on_success/on_error 回调自身抛异常（结果已产生，但界面没更新）
 
     def __init__(self, ctx: AppContext, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -96,7 +97,12 @@ class OperationController(QObject):
                 try:
                     on_success(result)
                 except Exception as exc:
+                    # 任务本身成功，但界面更新代码崩了。只写日志会让用户看到
+                    # 「什么都没发生」——v1.3.0~v1.4.4 的更新对话框就因此一直
+                    # 静默失败（回调读错字段名）。这里同时发出信号，供上层提示。
+                    detail = f"操作已完成，但界面更新失败：{exc}"
                     self.ctx.log_bus.error(f"结果处理异常：{exc}")
+                    self.callback_failed.emit(detail)
 
         def _fail(_state: OpState, message: str) -> None:
             self.ctx.log_bus.error(message)
@@ -105,8 +111,9 @@ class OperationController(QObject):
             if on_error:
                 try:
                     on_error(message)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.ctx.log_bus.error(f"错误处理回调异常：{exc}")
+                    self.callback_failed.emit(f"错误处理回调异常：{exc}")
 
         thread.succeeded.connect(_done)
         thread.failed.connect(_fail)

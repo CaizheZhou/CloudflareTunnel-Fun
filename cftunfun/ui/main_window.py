@@ -34,6 +34,8 @@ class MainWindow(FluentWindow):
         self.instance = instance
         self.signals = AppSignals(self)
         self.controller = OperationController(ctx, self)
+        # 回调自身抛异常时也要让用户看见，否则表现为「点了没反应」
+        self.controller.callback_failed.connect(self._on_callback_failed)
         self._force_exit = False
 
         setThemeColor(ACCENT)
@@ -206,6 +208,10 @@ class MainWindow(FluentWindow):
         palette.setColor(palette.ColorRole.Base, Qt.GlobalColor.transparent)
         widget.setPalette(palette)
         widget.setStyleSheet("background: transparent;")
+
+    def _on_callback_failed(self, message: str) -> None:
+        """界面回调异常时给出可见提示：任务其实成功了，只是界面没更新。"""
+        notify_error(self, "界面更新异常", message)
 
     def _apply_screen_fit(self) -> None:
         """按当前屏幕可用区域与 DPI 缩放自适应窗口尺寸并居中，避免高分屏下被裁切。"""
