@@ -6,7 +6,7 @@ import os
 import sys
 
 from PySide6.QtCore import QRect, QTimer, Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import QFrame, QScrollArea, QSystemTrayIcon, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon, FluentWindow, MessageBox, setThemeColor
 
@@ -181,26 +181,116 @@ class MainWindow(FluentWindow):
         self.tray.notify("CftunFun 已在运行", "已将已打开的窗口切换到前台。", QSystemTrayIcon.MessageIcon.Information)
 
     def _apply_mica(self) -> None:
-        """应用 Windows 11 Mica 云母效果。
+        """应用 Windows 11 Mica 云母效果，并给窗口一个跟随主题的兜底底色。
 
-        两个必要条件，缺一不可：
+        三个要点：
+
         1. qfluentwidgets 给窗口设的 QSS 选择器是 `AcrylicWindow{...}`，而实际
            类名是 `FluentWindow`，选择器不匹配 → background:transparent 从未
            生效，窗口被不透明底色填满，Mica 完全看不到。按真实类名重写一遍。
         2. setMicaEffectEnabled 必须在窗口创建后（showEvent）调用，否则 DWM
            拿不到有效的窗口句柄。
+        3. **必须设一个跟随主题的兜底底色**。窗口设成 transparent 后，Mica
+           生效时背景由 DWM 绘制；但 Mica 在部分环境会失效（远程桌面、
+           虚拟机、旧驱动、被其它程序的 DWM 钩子干扰），此时透明窗口直接
+           露出黑色——导航栏按浅色主题画的深色文字就完全看不见了。
+           给窗口一个和主题一致的底色，Mica 正常时它被模糊层覆盖，
+           失效时也不会黑屏。
 
         注意：不能设 WA_NoSystemBackground —— 那会让 Qt 不再清除背景，
         页面切换时出现上一页残影（实测踩到）。
         """
+        from ..core.theme import palette
+
         name = type(self).__name__
+        p = palette()
+        # 兜底底色与 qfluentwidgets 的窗口底色一致：浅色 #f3f3f3 / 深色 #202020
+        fallback = "#202020" if p.dark else "#f3f3f3"
         self.setStyleSheet(
-            f"{name}{{background:transparent}}"
+            f"{name}{{background:{fallback};}}"
             "AcrylicWindow{background:transparent}"
             "MSFluentWindow{background:transparent}"
             "FluentWindow{background:transparent}"
         )
+        self.setAutoFillBackground(True)
+        window_palette = self.palette()
+        window_palette.setColor(window_palette.ColorRole.Window, QColor(fallback))
+        self.setPalette(window_palette)
+
+        # 导航面板必须单独处理：NavigationInterface 设了
+        # WA_TranslucentBackground，NavigationPanel 走 paintEvent 时如果
+        # acrylicBrush 不可用（远程桌面/虚拟机/旧驱动常见），就会回落到
+        # 普通绘制——而它没有应用任何 qfluentwidgets 样式表，调色板 Window
+        # 是 Qt 默认的 #000000。结果就是浅色主题下导航栏一片黑，深色的
+        # 导航文字完全看不见（用户反馈「很多地方字都看不到」就是这个）。
+        # 这里给面板一个跟随主题的实色底，acrylic 可用时会被模糊层覆盖。
+        self._style_navigation_panel(fallback, p.dark)
+
         self.setMicaEffectEnabled(True)
+
+    def _style_navigation_panel(self, background: str, dark: bool) -> None:
+        """给导航面板设置跟随主题的底色，兜住 acrylic 不可用的情况。
+
+        只设 NavigationPanel 本身不够：面板里套了 ScrollArea，它的 viewport
+        和内部 scrollWidget 各有自己的背景。实测只改面板时，导航项下方那片
+        空区域仍然是黑的（qfluentwidgets 没给它们应用样式表，Qt 默认填充
+        #000000）。必须把整条链路都设成同一个底色。
+        """
+        nav = getattr(self, "navigationInterface", None)
+        panel = getattr(nav, "panel", None) if nav is not None else None
+        if panel is None:
+            return
+
+        text_color = "#ffffff" if dark else "#000000"
+        try:
+            panel.setStyleSheet(
+                f"NavigationPanel{{background:{background};border:none;}}"
+                f"ScrollArea{{background:{background};border:none;}}"
+                f"QScrollArea{{background:{background};border:none;}}"
+                f"QWidget#scrollWidget{{background:{background};}}"
+            )
+            panel_palette = panel.palette()
+            for role in (
+                panel_palette.ColorRole.Window,
+                panel_palette.ColorRole.Base,
+            ):
+                panel_palette.setColor(role, QColor(background))
+            panel_palette.setColor(
+                panel_palette.ColorRole.WindowText, QColor(text_color)
+            )
+            panel_palette.setColor(panel_palette.ColorRole.Text, QColor(text_color))
+            panel.setPalette(panel_palette)
+
+            # 逐个兜住内部控件：ScrollArea / viewport / scrollWidget
+            for attr in ("scrollArea", "scrollWidget"):
+                child = getattr(panel, attr, None)
+                if child is None:
+                    continue
+                child.setStyleSheet(f"background:{background};border:none;")
+                child_palette = child.palette()
+                child_palette.setColor(child_palette.ColorRole.Window, QColor(background))
+                child_palette.setColor(child_palette.ColorRole.Base, QColor(background))
+                child.setPalette(child_palette)
+            scroll = getattr(panel, "scrollArea", None)
+            viewport = getattr(scroll, "viewport", None)
+            if callable(viewport):
+                try:
+                    view = viewport()
+                    view.setStyleSheet(f"background:{background};border:none;")
+                except RuntimeError:
+                    pass
+
+            # 标题栏同属导航区，一并处理，避免左上角留一块黑
+            title_bar = self.titleBar if hasattr(self, "titleBar") else None
+            if title_bar is not None:
+                title_bar.setStyleSheet(
+                    f"TitleBar{{background:{background};border:none;}}"
+                )
+            panel.update()
+            if scroll is not None:
+                scroll.update()
+        except RuntimeError:
+            pass
 
     @staticmethod
     def _make_transparent(widget: QWidget) -> None:
@@ -282,6 +372,15 @@ class MainWindow(FluentWindow):
         wrapper.addWidget(scroll)
 
     def _startup_detect(self) -> None:
+        import os
+
+        # 测试环境跳过整条启动链：它会跑本地检测 → 联网查 cloudflared 版本
+        # → 连通性检测（失败还 exec() 模态框）。构造 MainWindow 的用例因此
+        # 会卡死，实测整个 discover 从 30s 拖到超时。
+        if os.environ.get("CFTUNFUN_NO_WARMUP"):
+            self.bottom_panel.refresh_status()
+            return
+
         def work(cancel):
             self.ctx.log_bus.info("启动检测 cloudflared 与参数能力 ...")
             # 只做本地检测，不查最新版本——网络查询会拖长全局锁占用时间
