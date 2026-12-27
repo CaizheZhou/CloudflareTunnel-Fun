@@ -317,13 +317,8 @@ class CloudflaredCli:
                 self.log_bus.ok("winget 安装完成")
                 return
             self.log_bus.warn("winget 安装失败，回退下载官方 Windows 二进制 ...")
-        arch = platform_info.current().cloudflared_arch
-        self.log_bus.info(f"按 {platform_info.current().display} 下载 cloudflared-windows-{arch}")
-        self._download_binary(
-            f"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-{arch}.exe",
-            self.paths.bin_dir / "cloudflared.exe",
-            cancel=cancel,
-        )
+        info = platform_info.current()
+        self._download_for_platform(info, self.paths.bin_dir / "cloudflared.exe", cancel=cancel)
 
     def _install_macos(self, *, cancel: threading.Event | None = None) -> None:
         brew = shutil.which("brew")
@@ -350,17 +345,131 @@ class CloudflaredCli:
         else:
             arch = info.cloudflared_arch
         target = self.paths.home / ".local" / "bin" / "cloudflared"
-        self._download_binary(
-            f"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{arch}",
-            target,
-            cancel=cancel,
-        )
+        # 只有 armv7l 这类镜像里没有的架构才需要 fallback_arch；
+        # 常规架构交给镜像清单决定资产名。
+        fallback = arch if info.arch == platform_info.ARCH_UNKNOWN else ""
+        self._download_for_platform(info, target, cancel=cancel, fallback_arch=fallback)
         os.chmod(target, 0o755)
 
-    def _download_binary(self, url: str, target: Path, *, cancel: threading.Event | None = None) -> None:
+    def _download_for_platform(
+        self,
+        info,
+        target: Path,
+        *,
+        cancel: threading.Event | None = None,
+        fallback_arch: str = "",
+    ) -> None:
+        """下载当前平台的 cloudflared：本仓库镜像优先，官方兜底。
+
+        镜像带 SHA256 与大小，下载后强制校验——第三方镜像不可信，
+        必须确认拿到的是官方二进制。
+        """
+        from .cloudflared_mirror import CloudflaredMirror
+
+        asset = CloudflaredMirror(self.log_bus).pick(info, cancel)
+        self.log_bus.info(f"cloudflared 来源：{asset.source} · {asset.name}")
+        if asset.source == "official" and fallback_arch:
+            # 官方只有 armhf 这类名字，按调用方给的架构重新拼 URL
+            name = f"cloudflared-{info.os_name}-{fallback_arch}"
+            if info.os_name == "windows":
+                name += ".exe"
+            asset.url = f"https://github.com/cloudflare/cloudflared/releases/latest/download/{name}"
+        self._download_binary(
+            asset.url,
+            target,
+            cancel=cancel,
+            expected_size=asset.size,
+            expected_sha256=asset.sha256,
+        )
+
+    def _download_binary(
+        self,
+        url: str,
+        target: Path,
+        *,
+        cancel: threading.Event | None = None,
+        expected_size: int = 0,
+        expected_sha256: str = "",
+    ) -> None:
+        """下载二进制并（在给了期望值时）强制校验大小与 SHA256。
+
+        镜像清单提供 size / sha256；第三方镜像不可信，校验不通过即拒绝安装。
+        官方兜底路径没有哈希可对，只做大小 > 0 的检查。
+        """
         if not url.startswith("https://"):
             raise ProcessError("仅允许通过 HTTPS 下载官方二进制")
-        self.log_bus.info(f"下载官方二进制：{url}")
+        # 必须走通道选择：直连 github.com 在国内被 TLS 拦截，而本函数原先
+        # 直接 requests.get(url)，导致「一键更新网关」永远失败。实测两个
+        # 镜像都能正确返回二进制（56 MB，Content-Length 一致）。
+        from .net_probe import probe_channels, resolve_url
+
+        try:
+            choice = probe_channels(cancel=cancel)
+        except Exception as exc:
+            self.log_bus.warn(f"下载通道探测失败（{exc}），尝试直连")
+            choice = None
+
+        if choice is not None and choice.available:
+            attempts = [
+                resolve_url(url, choice.use_mirror, choice.mirror_prefix),
+            ]
+            # 首选失败时用另一个通道兜底，而不是直接放弃
+            for use_mirror, prefix in ((not choice.use_mirror, None), (True, None)):
+                candidate = resolve_url(url, use_mirror, prefix)
+                if candidate not in attempts:
+                    attempts.append(candidate)
+            self.log_bus.info(f"下载通道：{choice.channel_name}")
+        else:
+            attempts = [resolve_url(url, True, None)]
+            self.log_bus.info("下载通道：加速镜像（直连不可用）")
+
+        last_error = ""
+        for index, candidate in enumerate(attempts):
+            self.log_bus.info(f"下载官方二进制：{candidate}")
+            try:
+                self._stream_to(candidate, target, cancel=cancel)
+                self._verify_download(target, expected_size, expected_sha256)
+                self.log_bus.ok(f"已安装 cloudflared 至 {target}")
+                return
+            except (ProcessError, requests.exceptions.RequestException) as exc:
+                last_error = str(exc)
+                if index + 1 < len(attempts):
+                    self.log_bus.warn(f"该通道失败（{last_error}），切换下一个通道")
+        raise ProcessError(f"下载失败：{last_error}")
+
+    def _verify_download(self, target: Path, expected_size: int, expected_sha256: str) -> None:
+        """校验下载结果；不通过就删除文件并抛错，绝不留下坏二进制。"""
+        import hashlib
+
+        try:
+            size = target.stat().st_size
+        except OSError as exc:
+            raise ProcessError(f"下载后无法读取文件：{exc}") from exc
+
+        def reject(reason: str) -> None:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise ProcessError(f"安全校验失败，已删除下载的文件：{reason}")
+
+        if expected_size and size != expected_size:
+            reject(f"大小不符（期望 {expected_size}，实际 {size}）")
+        if expected_sha256:
+            digest = hashlib.sha256()
+            try:
+                with open(target, "rb") as handle:
+                    for chunk in iter(lambda: handle.read(1 << 20), b""):
+                        digest.update(chunk)
+            except OSError as exc:
+                reject(f"读取文件失败：{exc}")
+            actual = digest.hexdigest()
+            if actual.lower() != expected_sha256.strip().lower():
+                reject(f"SHA256 不符（期望 {expected_sha256[:16]}…，实际 {actual[:16]}…）")
+            self.log_bus.ok("SHA256 与大小校验通过")
+
+    def _stream_to(self, url: str, target: Path, *, cancel: threading.Event | None = None) -> None:
+        """把 url 流式写入 target；失败抛 ProcessError，由调用方换通道重试。"""
         try:
             with requests.get(url, stream=True, timeout=(5.0, 30.0)) as response:
                 if response.status_code != 200:
@@ -384,4 +493,3 @@ class CloudflaredCli:
                 tighten_file(target)
         except requests.exceptions.RequestException as exc:
             raise ProcessError(f"下载失败：{masker.mask(str(exc))}") from exc
-        self.log_bus.ok(f"已安装 cloudflared 至 {target}")

@@ -1,0 +1,213 @@
+name: Mirror cloudflared
+
+# 把 cloudflared 官方二进制镜像到本仓库的 `cloudflared` Release。
+#
+# 为什么需要：客户端「一键安装 / 一键更新网关」原先直接请求 github.com，
+# 在国内被 TLS 拦截，永远失败；镜像前缀能代理 github.com 的 Release 下载，
+# 但第三方镜像随时可能挂或限流。把二进制放到本仓库后，下载路径与本程序
+# 自身的更新完全一致——同一套通道探测 + 加速前缀 + SHA256 校验。
+#
+# 触发：
+#   * 每天一次定时检查官方是否有新版；
+#   * 手动 workflow_dispatch（force=true 时即使版本相同也重新打包）。
+#
+# 产物命名与客户端 `cloudflared_mirror.py` 的映射表必须一致。
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "即使官方版本未变化也重新镜像"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  MIRROR_TAG: cloudflared
+  CF_REPO: cloudflare/cloudflared
+
+jobs:
+  mirror:
+    name: Mirror cloudflared
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # 查询官方最新版本；用 API 拿 tag 而不是 /releases/latest/download，
+      # 后者走 CDN 缓存，刚发布时可能返回旧版本。
+      - name: Resolve official version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://api.github.com/repos/${CF_REPO}/releases/latest"
+          TAG=""
+          for i in 1 2 3; do
+            if RESP=$(curl -fsSL -H "Accept: application/vnd.github+json" "$URL"); then
+              TAG=$(echo "$RESP" | grep -o '"tag_name"[^,]*' | head -1 | sed 's/.*"tag_name": *"//; s/"$//')
+              [ -n "$TAG" ] && break
+            fi
+            echo "attempt $i failed, retrying..."
+            sleep 5
+          done
+          if [ -z "$TAG" ]; then
+            echo "::error::could not resolve latest cloudflared version"
+            exit 1
+          fi
+          # 统一成不带 v 前缀的版本号，客户端按它比较
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "official tag: $TAG -> $VERSION"
+
+      - name: Check current mirror
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          FORCE="${{ github.event.inputs.force }}"
+          VERSION="${{ steps.version.outputs.version }}"
+          CURRENT=""
+          if gh release view "$MIRROR_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            CURRENT=$(gh release view "$MIRROR_TAG" --repo "${{ github.repository }}" \
+              --json name -q .name 2>/dev/null || echo "")
+          fi
+          echo "current mirror: '${CURRENT}' | official: '${VERSION}' | force: '${FORCE}'"
+          if [ "$CURRENT" = "$VERSION" ] && [ "$FORCE" != "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "already up to date, nothing to do"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 官方资产名 -> 本仓库资产名。客户端 cloudflared_mirror.py 里有一份
+      # 同样的映射，两边必须同步修改。
+      - name: Download and checksum
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          OUT="mirror"
+          mkdir -p "$OUT"
+          declare -A MAP=(
+            ["cloudflared-windows-amd64.exe"]="cloudflared-windows-x64.exe"
+            ["cloudflared-windows-arm64.exe"]="cloudflared-windows-arm64.exe"
+            ["cloudflared-windows-386.exe"]="cloudflared-windows-x86.exe"
+            ["cloudflared-linux-amd64"]="cloudflared-linux-x64"
+            ["cloudflared-linux-arm64"]="cloudflared-linux-arm64"
+            ["cloudflared-linux-386"]="cloudflared-linux-x86"
+            ["cloudflared-darwin-amd64.tgz"]="cloudflared-macos-x64.tgz"
+            ["cloudflared-darwin-arm64.tgz"]="cloudflared-macos-arm64.tgz"
+          )
+          for src in "${!MAP[@]}"; do
+            dst="${MAP[$src]}"
+            echo "::group::$src -> $dst"
+            if ! gh release download "$TAG" --repo "${CF_REPO}" \
+                   --pattern "$src" --dir "$OUT" --clobber; then
+              echo "::warning::asset $src not found in $TAG, skipping"
+              echo "::endgroup::"
+              continue
+            fi
+            mv "$OUT/$src" "$OUT/$dst"
+            sha256sum "$OUT/$dst" | awk '{print $1"  '"$dst"'"}' > "$OUT/$dst.sha256"
+            ls -l "$OUT/$dst"
+            echo "::endgroup::"
+          done
+
+      - name: Write manifest
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+
+          out = pathlib.Path("mirror")
+          assets = {}
+          for f in sorted(out.iterdir()):
+              if f.suffix == ".sha256":
+                  continue
+              data = f.read_bytes()
+              assets[f.name] = {
+                  "size": len(data),
+                  "sha256": hashlib.sha256(data).hexdigest(),
+              }
+          manifest = {
+              "schema": 1,
+              "version": os.environ["MIRROR_VERSION"],
+              "upstream_tag": os.environ["MIRROR_TAG"],
+              "source": f"https://github.com/{os.environ['CF_REPO']}/releases/tag/{os.environ['MIRROR_TAG']}",
+              "assets": assets,
+          }
+          (out / "cloudflared.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+          )
+          print(json.dumps(manifest, indent=2))
+          PY
+        env:
+          MIRROR_VERSION: ${{ steps.version.outputs.version }}
+          MIRROR_TAG: ${{ steps.version.outputs.tag }}
+          CF_REPO: ${{ env.CF_REPO }}
+
+      # 校验镜像能装：至少确认 Windows x64 是 PE 头、Linux x64 是 ELF 头，
+      # 避免把 HTML 错误页当成二进制发出去。
+      - name: Sanity check binaries
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() {
+            local f="$1" magic="$2"
+            [ -f "$f" ] || { echo "::warning::missing $f"; return; }
+            local got
+            got=$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')
+            echo "$f -> $got"
+            if [ "$magic" = "PE" ]; then
+              case "$got" in 4d5a*) ;; *) echo "::error::$f is not a PE binary"; exit 1;; esac
+            else
+              case "$got" in 7f454c46*) ;; *) echo "::error::$f is not an ELF binary"; exit 1;; esac
+            fi
+          }
+          check mirror/cloudflared-windows-x64.exe PE
+          check mirror/cloudflared-linux-x64 ELF
+
+      - name: Publish mirror release
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          UPSTREAM: ${{ steps.version.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          NOTES=$(cat <<EOF
+          cloudflared ${VERSION} 官方二进制镜像。
+
+          本 Release 由 CI 自动生成，内容与官方 Release 一致（仅重命名资产）。
+          上游：[cloudflare/cloudflared ${UPSTREAM}](https://github.com/cloudflare/cloudflared/releases/tag/${UPSTREAM})
+
+          每个文件旁有同名 `.sha256`；\`cloudflared.json\` 是清单（含版本、大小与哈希），
+          CftunFun 的「一键安装 / 一键更新网关」读取它并与自身更新走同一套加速通道。
+
+          为什么需要这个镜像：直连 github.com 在国内常被 TLS 拦截，
+          下载 cloudflared 会失败；把二进制放到本仓库后可以走加速前缀下载。
+          EOF
+          )
+          # 先删旧资产再上传，避免 Release 里堆积多个版本的二进制
+          gh release delete "${{ env.MIRROR_TAG }}" --repo "$REPO" --yes --cleanup-tag || true
+          gh release create "${{ env.MIRROR_TAG }}" \
+            --repo "$REPO" \
+            --title "$VERSION" \
+            --notes "$NOTES" \
+            mirror/*
+          echo "published ${{ env.MIRROR_TAG }} -> $VERSION"
