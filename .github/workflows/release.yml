@@ -13,7 +13,10 @@ jobs:
     name: Build & Publish Release
     runs-on: windows-latest
     steps:
+      # fetch-depth: 0 必需——生成 changelog 要遍历 tag 与提交历史
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v6
         with:
@@ -85,13 +88,26 @@ jobs:
           $manifest | ConvertTo-Json -Depth 6 | Out-File -Encoding utf8 dist/latest.json
           Get-Content dist/latest.json
 
+      - name: Render release body
+        shell: python
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          import os, sys, subprocess
+          sys.argv = ["render", "--tag", os.environ["TAG"],
+                      "--manifest", "dist/latest.json",
+                      "--out", "dist/release_body.md"]
+          exec(compile(open("scripts/render_release_body.py", encoding="utf-8").read(),
+                       "render_release_body.py", "exec"))
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          name: "CftunFun ${{ github.ref_name }}"
+          body_path: dist/release_body.md
           files: |
             dist/cftunfun.exe
             dist/cftunfun.exe.sha256
             dist/latest.json
-          generate_release_notes: true
           draft: false
           prerelease: false

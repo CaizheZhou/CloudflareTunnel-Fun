@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""生成 GitHub Release 的 body（Markdown）。
+
+在 CI 中由 release.yml 调用；也可本地预览：
+
+    python scripts/render_release_body.py --tag v1.4.0 --out release_body.md
+    python scripts/render_release_body.py --tag v1.4.0 --preview   # 只打印到 stdout
+
+输入：
+  * tag（决定版本号、下载链接、比较范围）
+  * git 提交历史（自动按 feat / fix / perf / docs / refactor / test / ci 分类）
+  * latest.json（若存在，用于展示 SHA256 前 16 位）
+
+输出：Markdown 文本，供 softprops/action-gh-release 的 body_path 使用。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO = "CaizheZhou/CloudflareTunnel-Fun"
+
+# 提交标题 → 分类。按顺序匹配，先命中者生效。
+CATEGORIES: list[tuple[str, str, str]] = [
+    ("feat", "✨ 新功能", "新功能"),
+    ("fix", "🐛 修复", "问题修复"),
+    ("perf", "⚡ 性能", "性能优化"),
+    ("refactor", "♻️ 重构", "代码重构"),
+    ("docs", "📝 文档", "文档更新"),
+    ("test", "✅ 测试", "测试"),
+    ("ci", "🔧 构建", "构建与 CI"),
+]
+
+_CONVENTIONAL = re.compile(
+    r"^(?P<type>[a-zA-Z]+)(?:\((?P<scope>[^)]*)\))?(?P<breaking>!)?:\s*(?P<subject>.+)$"
+)
+# 版本号前缀（如 "feat(v1.3.0): xxx"）在展示时剥掉，避免 changelog 里满是版本号
+_VERSION_PREFIX = re.compile(r"^v?\d+\.\d+(?:\.\d+)*\s*[:：]\s*")
+
+
+def git(*args: str, cwd: Path | None = None) -> str:
+    result = subprocess.run(
+        ["git", *args], capture_output=True, text=True, cwd=str(cwd) if cwd else None
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} 失败：{result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def previous_tag(tag: str, cwd: Path | None = None) -> str:
+    """找到该 tag 之前最近的 tag；没有则返回空串（首次发布）。"""
+    try:
+        out = git("tag", "--sort=-v:refname", cwd=cwd)
+    except RuntimeError:
+        return ""
+    tags = [t for t in out.splitlines() if t and t != tag]
+    try:
+        # 只取比当前 tag 更早的（按提交先后，而不是版本号排序）
+        current_ts = git("log", "-1", "--format=%ct", tag, cwd=cwd)
+        for candidate in tags:
+            try:
+                ts = git("log", "-1", "--format=%ct", candidate, cwd=cwd)
+            except RuntimeError:
+                continue
+            if int(ts) < int(current_ts):
+                return candidate
+    except (RuntimeError, ValueError):
+        pass
+    return ""
+
+
+def collect_commits(tag: str, since: str, cwd: Path | None = None) -> list[str]:
+    rng = f"{since}..{tag}" if since else tag
+    try:
+        out = git("log", rng, "--pretty=%s", "--no-merges", cwd=cwd)
+    except RuntimeError:
+        return []
+    return [line for line in out.splitlines() if line.strip()]
+
+
+def clean_subject(subject: str) -> str:
+    return _VERSION_PREFIX.sub("", subject).strip()
+
+
+def classify(commits: list[str]) -> dict[str, list[str]]:
+    """按 conventional commits 分类；未命中的归入「其他」。"""
+    buckets: dict[str, list[str]] = {label: [] for _, label, _ in CATEGORIES}
+    buckets["其他改进"] = []
+    for raw in commits:
+        match = _CONVENTIONAL.match(raw)
+        if not match:
+            buckets["其他改进"].append(clean_subject(raw))
+            continue
+        ctype = match.group("type").lower()
+        subject = clean_subject(match.group("subject"))
+        for key, label, _icon in CATEGORIES:
+            if ctype == key:
+                buckets[label].append(subject)
+                break
+        else:
+            buckets["其他改进"].append(subject)
+    return {k: v for k, v in buckets.items() if v}
+
+
+def load_manifest(path: Path) -> dict | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None) -> str:
+    version = tag.lstrip("v")
+    since = previous_tag(tag, cwd=cwd)
+    commits = collect_commits(tag, since, cwd=cwd)
+    buckets = classify(commits)
+    manifest = load_manifest(manifest_path) if manifest_path else None
+
+    exe = (manifest or {}).get("assets", {}).get("cftunfun.exe", {})
+    sha256 = str(exe.get("sha256", ""))
+    size = exe.get("size", 0)
+    size_mb = f"{size / 1048576:.1f} MB" if isinstance(size, int) and size else "—"
+
+    dl = f"https://github.com/{REPO}/releases/download/{tag}"
+    lines: list[str] = []
+
+    # ---- 头部：一句话定位 + 徽章 ----
+    lines += [
+        '<div align="center">',
+        "",
+        f'<img src="https://raw.githubusercontent.com/{REPO}/{tag}/assets/cftunfun_128.png" width="96" alt="CftunFun">',
+        "",
+        f"# CftunFun {version}",
+        "",
+        "把本机已运行的 HTTP 服务通过 Cloudflare Tunnel 暴露到公网",
+        "",
+        "![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?style=flat-square)",
+        "![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)",
+        "![UI](https://img.shields.io/badge/UI-PySide6%20%2B%20Fluent-0A84FF?style=flat-square)",
+        "![License](https://img.shields.io/badge/license-AGPL--3.0%20%2B%20Commercial-important?style=flat-square)",
+        "",
+        "</div>",
+        "",
+    ]
+
+    # ---- 下载区（最重要的信息放最前）----
+    lines += [
+        "## 📦 下载",
+        "",
+        "| 文件 | 说明 |",
+        "| --- | --- |",
+        f'| **[cftunfun.exe]({dl}/cftunfun.exe)** | Windows 单文件版，双击即用（{size_mb}） |',
+        f'| [cftunfun.exe.sha256]({dl}/cftunfun.exe.sha256) | 校验文件 |',
+        f'| [latest.json]({dl}/latest.json) | 版本清单（自动更新使用） |',
+        "",
+    ]
+
+    if sha256:
+        lines += [
+            "<details>",
+            "<summary><b>🔐 校验下载的文件（强烈建议）</b></summary>",
+            "",
+            "本版本 `cftunfun.exe` 的 SHA256：",
+            "",
+            "```",
+            sha256,
+            "```",
+            "",
+            "**PowerShell：**",
+            "",
+            "```powershell",
+            "Get-FileHash .\\cftunfun.exe -Algorithm SHA256 | Format-List",
+            "```",
+            "",
+            "**CMD：**",
+            "",
+            "```bat",
+            "certutil -hashfile cftunfun.exe SHA256",
+            "```",
+            "",
+            "两者结果应与上面的值完全一致。不一致请**不要运行**，重新下载。",
+            "",
+            "也可以只下载 `.sha256` 文件后与自己的结果比对；程序内置的自动更新会在安装前强制校验，不通过即拒绝。",
+            "",
+            "</details>",
+            "",
+        ]
+
+    # ---- 国内网络提示 ----
+    lines += [
+        "> [!TIP]",
+        "> **国内网络**：GitHub 直连可能失败或很慢。程序内置了连通性探测，会自动切换到加速镜像 `gh-proxy.com` 下载更新；",
+        f"> 手动下载时可在链接前加 `https://gh-proxy.com/`，例如 `https://gh-proxy.com/{dl}/cftunfun.exe`。",
+        "",
+    ]
+
+    # ---- 本次更新内容 ----
+    if buckets:
+        lines += ["## 🚀 本版更新", ""]
+        for _key, label, icon in CATEGORIES:
+            items = buckets.get(label, [])
+            if not items:
+                continue
+            lines.append(f"### {label}")
+            lines.append("")
+            lines += [f"- {item}" for item in items]
+            lines.append("")
+        if buckets.get("其他改进"):
+            lines += ["### 其他改进", ""]
+            lines += [f"- {item}" for item in buckets["其他改进"]]
+            lines.append("")
+    else:
+        lines += ["## 🚀 本版更新", "", "- 例行维护与内部改进", ""]
+
+    # ---- 安装说明 ----
+    lines += [
+        "## 💡 快速开始",
+        "",
+        "1. 下载上面的 `cftunfun.exe`，放到任意目录双击运行（无需安装）",
+        "2. 先把你的本地 HTTP 服务跑起来，例如 `python -m http.server 8088`",
+        "3. 打开程序 → **快速隧道** → 端口填 `8088` → 点「检测端口」确认能连通 → 点「启动快速隧道」",
+        "4. 复制弹出的 `https://xxx.trycloudflare.com` 地址，这就是公网可访问的链接",
+        "",
+        "需要自有域名时用 **命名隧道** 页：填域名与端口，程序会自动建隧道、写 DNS、生成配置。",
+        "",
+        "## 🔄 自动更新",
+        "",
+        "程序启动时会自动检查新版本（可在设置页关闭）。发现新版本时可一键下载安装，",
+        "下载后强制校验 SHA256 与文件大小，任一不符即拒绝安装。",
+        "",
+        "## 📄 许可",
+        "",
+        "本项目采用 **AGPL-3.0 + 商业授权** 双许可：",
+        "",
+        "- **开源使用**：可自由使用、修改、分发，但修改后分发或通过网络提供服务必须公开完整源代码",
+        "- **商业授权**：如需闭源集成、SaaS 商用或免除 AGPL 义务，请联系作者取得书面授权",
+        "",
+        f"详见 [LICENSE](https://github.com/{REPO}/blob/main/LICENSE)。",
+        "",
+    ]
+
+    # ---- 页脚 ----
+    footer = [
+        "---",
+        "",
+    ]
+    if since:
+        footer.append(f"**完整变更**：[`{since}...{tag}`](https://github.com/{REPO}/compare/{since}...{tag})")
+    else:
+        footer.append(f"**首次发布** · [查看全部提交](https://github.com/{REPO}/commits/{tag})")
+    footer += [
+        "",
+        f"作者 [ZCZ.Fine](https://github.com/CaizheZhou) · 构建于 {datetime.now(timezone.utc).strftime('%Y-%m-%d')}",
+        "",
+    ]
+    lines += footer
+
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="生成 Release 说明 Markdown")
+    parser.add_argument("--tag", required=True, help="发布 tag，例如 v1.4.0")
+    parser.add_argument("--out", help="输出文件路径；省略则打印到 stdout")
+    parser.add_argument("--manifest", default="dist/latest.json", help="latest.json 路径")
+    parser.add_argument("--cwd", default=None, help="git 仓库目录")
+    args = parser.parse_args()
+
+    cwd = Path(args.cwd) if args.cwd else None
+    manifest = Path(args.manifest)
+    if not manifest.is_absolute() and cwd is not None:
+        manifest = cwd / manifest
+
+    body = render(args.tag, cwd=cwd, manifest_path=manifest if manifest.exists() else None)
+    if args.out:
+        Path(args.out).write_text(body, encoding="utf-8")
+        print(f"已写入 {args.out}（{len(body)} 字符）", file=sys.stderr)
+    else:
+        print(body)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

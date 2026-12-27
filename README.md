@@ -2,7 +2,24 @@
 
 把本机已运行的 HTTP 服务通过 Cloudflare Tunnel 暴露到公网：无需账号的临时 `trycloudflare.com` 快速隧道，以及基于自有域名的命名隧道、代理 CNAME 与隧道管理。
 
-界面采用 **PySide6 6.12 + PySide6-Fluent-Widgets 1.11**（Windows 11 Fluent 风格、Mica 背景、深色主题），四个功能页 + 常驻底部状态与运行日志区。
+界面采用 **PySide6 6.12 + PySide6-Fluent-Widgets 1.11**（Windows 11 Fluent 风格、Mica 背景、深色主题），六个功能页 + 常驻底部状态与运行日志区。
+
+![快速隧道](docs/screenshots/01-quick-tunnel.png)
+
+<details>
+<summary><b>更多界面截图</b></summary>
+
+| 命名隧道与域名绑定 | 账号与凭据 |
+| --- | --- |
+| ![命名隧道](docs/screenshots/02-named-tunnel.png) | ![账号](docs/screenshots/03-account.png) |
+
+| 隧道管理 | 设置 |
+| --- | --- |
+| ![隧道管理](docs/screenshots/04-manager.png) | ![设置](docs/screenshots/05-settings.png) |
+
+![关于](docs/screenshots/06-about.png)
+
+</details>
 
 ## 快速开始
 
