@@ -29,7 +29,7 @@ from qfluentwidgets import (
 
 from ...core.models import OpState, TokenCheckResult
 from ...core.theme import palette
-from ..common import DANGER, SUCCESS, WARNING, PageHeader, SectionCard, StatusPill, notify_error, notify_success, notify_warning
+from ..common import DANGER, SUCCESS, WARNING, PageHeader, SectionCard, StatusPill, fill_message_box, notify_error, notify_success, notify_warning
 
 
 class AccountTab(QWidget):
@@ -309,10 +309,6 @@ class AccountTab(QWidget):
         box = MessageBox("创建 Cloudflare API Token", "", self.window() or self)
         box.yesButton.setText("打开创建页面")
         box.cancelButton.setText("关闭")
-        box.contentLabel.hide()
-        box.vBoxLayout.removeWidget(box.contentLabel)
-        box.widget.setMaximumWidth(16777215)
-        box.widget.setMaximumHeight(16777215)
 
         container = QWidget(box.widget)
         layout = QVBoxLayout(container)
@@ -368,12 +364,7 @@ class AccountTab(QWidget):
         tip.setWordWrap(True)
         layout.addWidget(tip)
 
-        box.vBoxLayout.insertWidget(1, container)
-        box.vBoxLayout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
-        container.setMinimumWidth(560)
-        size = box.widget.sizeHint()
-        box.widget.setMinimumSize(size)
-        box.widget.resize(size)
+        fill_message_box(box, container, min_width=608)
         return box
 
     # ---------- 权限检测 ----------

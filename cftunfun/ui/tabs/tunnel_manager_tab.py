@@ -568,6 +568,9 @@ class TunnelManagerTab(QWidget):
         box = MessageBox("确认删除隧道", content, self.window() or self)
         box.yesButton.setText("确认删除")
         box.cancelButton.setText("取消")
+        # 纯文本弹窗也走统一尺寸处理：默认布局 margin 为 0，
+        # 文字与按钮都贴边，150% DPI 下按钮底部会被裁
+        fill_message_box(box, min_width=520)
         if not box.exec():
             return
 

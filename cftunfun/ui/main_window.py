@@ -15,7 +15,7 @@ from ..core.theme import ThemeManager
 from ..services.context import AppContext
 from .about import app_icon
 from .about_tab import AboutTab
-from .common import ACCENT, notify_error, query_latest_version_async, refresh_theme_tree
+from .common import ACCENT, fill_message_box, notify_error, query_latest_version_async, refresh_theme_tree
 from .log_panel import BottomPanel
 from .settings_tab import SettingsTab
 from .signals import AppSignals
@@ -318,6 +318,7 @@ class MainWindow(FluentWindow):
             )
             box.yesButton.setText("退出并终止")
             box.cancelButton.setText("取消")
+            fill_message_box(box, min_width=520)
             if not box.exec():
                 event.ignore()
                 return

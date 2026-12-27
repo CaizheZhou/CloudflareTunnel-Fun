@@ -99,14 +99,23 @@ class UpdatePanel(QWidget):
 
     def _open_dialog(self, result) -> None:
         info = result.latest
+        # 更新包可能已经下好了（上次后台下载完成但窗口被关掉）。这时不该
+        # 让用户再下一遍 60MB，直接跳到下载窗口让他点「重启并安装」。
+        staged = self._staged_ready(info)
         box = MessageBox(f"发现新版本 {info.version}", "", self.window())
-        box.yesButton.setText("下载并安装")
+        box.yesButton.setText("重启并安装" if staged else "下载并安装")
         box.cancelButton.setText("稍后")
 
         container = QWidget(box.widget)
         layout = QVBoxLayout(container)
         layout.setContentsMargins(0, 6, 0, 4)
         layout.setSpacing(8)
+
+        if staged:
+            ready = CaptionLabel("更新包已下载并通过校验，可直接安装。", container)
+            ready.setWordWrap(True)
+            ready.setStyleSheet(f"color: {SUCCESS};")
+            layout.addWidget(ready)
 
         layout.addWidget(BodyLabel(f"当前版本：{result.current}　→　最新版本：{info.version}", container))
         layout.addWidget(CaptionLabel(f"更新通道：{result.route.channel_name}", container))
@@ -148,7 +157,38 @@ class UpdatePanel(QWidget):
         if not result.packaged:
             QDesktopServices.openUrl(QUrl(info.page_url or RELEASES_URL))
             return
-        DownloadDialog(self.ctx, info, self.window()).exec()
+        dlg = DownloadDialog(self.ctx, info, self.window())
+        if staged:
+            # 包已就绪：跳过下载，直接把窗口推进到「可安装」状态
+            dlg.mark_ready()
+        dlg.exec()
+
+    def _staged_ready(self, info) -> bool:
+        """更新包是否已下载并校验通过（大小与 SHA256 都与清单一致）。
+
+        只看文件存在不够：上次可能是下载到一半被中断留下的 .part，或者
+        清单里的版本已经变了（旧包不该被当成新包装上）。
+        """
+        import hashlib
+
+        try:
+            service = self.ctx.services.update
+            staged = service.staged_path()
+            if not staged.is_file():
+                return False
+            if info.exe_size and staged.stat().st_size != info.exe_size:
+                return False
+            if info.sha256:
+                digest = hashlib.sha256()
+                with open(staged, "rb") as handle:
+                    for chunk in iter(lambda: handle.read(1 << 20), b""):
+                        digest.update(chunk)
+                if digest.hexdigest() != info.sha256.lower():
+                    return False
+            return True
+        except OSError as exc:
+            self.ctx.log_bus.warn(f"检查已下载更新包失败：{exc}")
+            return False
 
 
 class _ProgressBridge(QObject):
@@ -166,6 +206,10 @@ class DownloadDialog(MessageBox):
         self.info = info
         self._ready = False
         self._worker: QThread | None = None
+        # 「后台下载」语义：隐藏窗口但线程继续跑，下完后自己弹回来。
+        # 以前这里直接 reject()，线程照跑、界面没了，用户看到的就是
+        # 「下完了没反应」——真正的结果全丢在一个已销毁的窗口上。
+        self._background = False
         self._bridge = _ProgressBridge(self)
         self._bridge.progress.connect(self._on_progress)
         self._bridge.done.connect(self._on_done)
@@ -174,7 +218,7 @@ class DownloadDialog(MessageBox):
         self.yesButton.hide()
         self.cancelButton.setText("后台下载")
         self.cancelButton.clicked.disconnect()
-        self.cancelButton.clicked.connect(self.reject)
+        self.cancelButton.clicked.connect(self._to_background)
 
         container = QWidget(self.widget)
         layout = QVBoxLayout(container)
@@ -217,6 +261,40 @@ class DownloadDialog(MessageBox):
         _fill_content(self, container)
         self.bar.setVisible(False)
 
+    # ---------- 后台下载 ----------
+    def mark_ready(self) -> None:
+        """包已就绪：把窗口直接推进到「可安装」状态，跳过下载。
+
+        用于上次后台下载完成、但用户把窗口关掉后再点检查更新的情况——
+        没必要让他再下 60MB。
+        """
+        self.bar.setVisible(True)
+        self._on_done()
+
+    def _to_background(self) -> None:
+        """隐藏窗口，下载继续；完成后重新弹出来继续下一步。
+
+        关键点：不能 reject()。reject 会让 exec() 返回、调用方以为流程结束，
+        而 QThread 还在写那个已经被销毁的界面——用户什么提示都看不到。
+        这里只 hide()，exec() 保持阻塞，下载完成后 show() 回来。
+        """
+        if self._worker is None or not self._worker.isRunning():
+            # 还没开始下载就点后台：等同于关闭
+            self.reject()
+            return
+        self._background = True
+        self.hide()
+        self.ctx.log_bus.info("更新已转入后台下载，完成后会自动提示")
+
+    def _restore_from_background(self) -> None:
+        """下载有结果时把窗口弹回来，让用户继续下一步。"""
+        if not self._background:
+            return
+        self._background = False
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
     # ---------- 下载 ----------
     def _start_download(self) -> None:
         if self._ready:
@@ -227,6 +305,9 @@ class DownloadDialog(MessageBox):
         self.bar.setMaximum(0)
         self.status.setText(f"正在通过{self.info.channel}下载并校验 ...")
         self.status.setStyleSheet("")
+        # 下载一旦开始，「后台下载」才有意义（失败后重试也要恢复这个文案）
+        self.cancelButton.setText("后台下载")
+        self.cancelButton.setEnabled(True)
 
         bridge = self._bridge
         service = self.ctx.services.update
@@ -264,6 +345,12 @@ class DownloadDialog(MessageBox):
         self.status.setStyleSheet(f"color: {SUCCESS};")
         self.install_btn.setText("重启并安装")
         self.install_btn.setEnabled(True)
+        # 下载已结束，「后台下载」没有意义了；改成「关闭」，语义才正确
+        self.cancelButton.setText("关闭")
+        # 后台模式下这里必须把窗口弹回来——否则用户永远停在「没反应」
+        self._restore_from_background()
+        if self._ready and not self._background:
+            self.ctx.log_bus.ok(f"更新包 {self.info.version} 已下载并校验完成，等待安装")
 
     def _on_failed(self, message: str) -> None:
         self._ready = False
@@ -272,6 +359,8 @@ class DownloadDialog(MessageBox):
         self.status.setStyleSheet("color: #FF5C5C;")
         self.install_btn.setText("重试下载")
         self.install_btn.setEnabled(True)
+        self.cancelButton.setText("关闭")
+        self._restore_from_background()
         notify_error(self, "更新失败", message)
 
     # ---------- 安装 ----------
@@ -284,6 +373,7 @@ class DownloadDialog(MessageBox):
         )
         confirm.yesButton.setText("重启并安装")
         confirm.cancelButton.setText("稍后")
+        fill_message_box(confirm, min_width=520)
         if not confirm.exec():
             return
         try:
@@ -302,3 +392,19 @@ class DownloadDialog(MessageBox):
             return
         self.ctx.log_bus.info(f"已跳过版本 {self.info.version}")
         self.reject()
+
+    def done(self, code: int) -> None:
+        """窗口真正关闭前先断掉进度回调，避免线程写已销毁的界面。
+
+        `_skip` 和关窗都可能在下载中途发生：worker 线程还在跑，它的信号
+        会打到已经析构的 label 上。这里把 bridge 的连接全部断开，让线程
+        安静地跑完（更新包已校验，留着不影响下次安装）。
+        """
+        self._background = False
+        try:
+            self._bridge.progress.disconnect()
+            self._bridge.done.disconnect()
+            self._bridge.failed.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        super().done(code)

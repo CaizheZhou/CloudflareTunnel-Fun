@@ -60,7 +60,13 @@ def _overlay_parent(parent: QWidget) -> QWidget:
     return parent.window() if parent is not None else parent
 
 
-def fill_message_box(box, container: QWidget, *, min_width: int = 520, pad: int = 24) -> None:
+def fill_message_box(
+    box,
+    container: QWidget | None = None,
+    *,
+    min_width: int = 520,
+    pad: int = 24,
+) -> None:
     """把自定义内容装进 Fluent MessageBox，并按真实内容定尺寸。
 
     为什么不能直接用 MessageBox 的默认尺寸逻辑——两个独立缺陷叠加：
@@ -74,19 +80,24 @@ def fill_message_box(box, container: QWidget, *, min_width: int = 520, pad: int 
 
     所以这里先解掉 fixed，再补内边距，最后用布局跑完后的 sizeHint 定尺寸。
     手工相加各项高度会漏项（实测少算 50px，把内容挤扁）。
+
+    `container` 传 None 表示保留 MessageBox 自带的 contentLabel（纯文本弹窗）。
+    这类弹窗同样受上面两个缺陷影响——文字贴边、按钮贴边，所以也要走这里。
     """
     from PySide6.QtWidgets import QSizePolicy, QVBoxLayout
 
-    box.contentLabel.hide()
-    box.vBoxLayout.removeWidget(box.contentLabel)
-    # 关键：先解除 __init__ 里那次 setFixedSize（它同时设了 min 与 max）
+    # 关键：先解除 __init__ 里那次 setFixedSize（它同时设了 min 与 max，
+    # 只解 max 的话 widget 仍被钉死，后面的 resize 全无效）
     box.widget.setMinimumSize(0, 0)
     box.widget.setMaximumSize(16777215, 16777215)
     box.widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
-    container.setMinimumWidth(min_width - pad * 2)
-    box.vBoxLayout.insertWidget(1, container)
-    box.vBoxLayout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
+    if container is not None:
+        box.contentLabel.hide()
+        box.vBoxLayout.removeWidget(box.contentLabel)
+        container.setMinimumWidth(min_width - pad * 2)
+        box.vBoxLayout.insertWidget(1, container)
+        box.vBoxLayout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
 
     box.vBoxLayout.setContentsMargins(pad, pad, pad, pad)
     box.vBoxLayout.setSpacing(8)
@@ -99,9 +110,10 @@ def fill_message_box(box, container: QWidget, *, min_width: int = 520, pad: int 
     )
 
     # 让布局真正跑一遍，sizeHint 才是按当前字体算出来的
-    container.adjustSize()
-    if container.layout() is not None:
-        container.layout().activate()
+    if container is not None:
+        container.adjustSize()
+        if container.layout() is not None:
+            container.layout().activate()
     box.vBoxLayout.activate()
     if box.widget.layout() is not None:
         box.widget.layout().activate()

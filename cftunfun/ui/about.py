@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, CaptionLabel, MessageBox, StrongBodyLabel, SubtitleLabel
 
 from .. import __version__
+from .common import fill_message_box
 
 AUTHOR = "ZCZ.Fine"
 COPYRIGHT = "Copyright © 2026 ZCZ.Fine."
@@ -17,10 +18,6 @@ def about_dialog(parent: QWidget | None = None) -> None:
     box = MessageBox("关于 CftunFun", "", parent)
     box.yesButton.setText("确定")
     box.cancelButton.hide()
-    box.contentLabel.hide()
-    box.vBoxLayout.removeWidget(box.contentLabel)
-    box.widget.setMaximumWidth(16777215)
-    box.widget.setMaximumHeight(16777215)
 
     container = QWidget(box.widget)
     layout = QVBoxLayout(container)
@@ -43,9 +40,9 @@ def about_dialog(parent: QWidget | None = None) -> None:
     layout.addWidget(BodyLabel(COPYRIGHT, container))
     layout.addWidget(BodyLabel("开源许可：AGPL-3.0 · 商业使用需取得商业授权", container))
     layout.addWidget(CaptionLabel("基于 PySide6 6.12 + PySide6-Fluent-Widgets 1.11 构建", container))
-    box.vBoxLayout.insertWidget(1, container)
-    box.vBoxLayout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
-    box.widget.setFixedSize(500, 330)
+    # 尺寸交给 fill_message_box 按内容算；原先硬编码 500x330 在 150% DPI
+    # 下会把最后一行文字裁掉
+    fill_message_box(box, container, min_width=520)
     box.exec()
 
 

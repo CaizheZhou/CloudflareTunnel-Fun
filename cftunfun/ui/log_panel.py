@@ -40,7 +40,7 @@ from ..core.models import LogEntry, LogLevel
 from ..core.secret_masker import masker
 from ..services.context import AppContext
 from ..core.theme import palette
-from .common import ACCENT, DANGER, SUCCESS, LogHighlighter, StatusPill, notify_error, notify_info, notify_success, query_latest_version_async
+from .common import ACCENT, DANGER, SUCCESS, LogHighlighter, StatusPill, fill_message_box, notify_error, notify_info, notify_success, query_latest_version_async
 
 _LEVEL_LABELS = ["全部级别", "信息", "成功", "警告", "错误", "命令"]
 _LEVEL_MAP = {
@@ -276,10 +276,6 @@ class BottomPanel(QWidget):
         box = MessageBox("cloudflared 能力探测详情", "", self.window() or self)
         box.yesButton.setText("关闭")
         box.cancelButton.hide()
-        box.contentLabel.hide()
-        box.vBoxLayout.removeWidget(box.contentLabel)
-        box.widget.setMaximumWidth(16777215)
-        box.widget.setMaximumHeight(16777215)
 
         container = QWidget(box.widget)
         layout = QVBoxLayout(container)
@@ -397,13 +393,7 @@ class BottomPanel(QWidget):
         buttons.addStretch(1)
         layout.addLayout(buttons)
 
-        box.vBoxLayout.insertWidget(1, container)
-        box.vBoxLayout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
-        # 窗口尺寸跟随内容：换字体或高 DPI 时不会裁掉结论与按钮
-        container.setMinimumWidth(620)
-        size = box.widget.sizeHint()
-        box.widget.setMinimumSize(size)
-        box.widget.resize(size)
+        fill_message_box(box, container, min_width=668)
         return box
 
     # ---------- 状态与命令 ----------
