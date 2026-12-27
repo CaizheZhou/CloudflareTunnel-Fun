@@ -125,8 +125,11 @@ class TestNoMultiInstanceOption(unittest.TestCase):
         source = self._main_source()
         self.assertNotIn("multi_btn", source)
         self.assertNotIn('addButton("保留两者"', source)
-        # 只有 restart + quit 两个按钮
-        self.assertEqual(source.count("box.addButton("), 2)
+        # 冲突框只有一个「重启当前实例」主按钮 + 一个「退出」，不提供多开。
+        # 对话框已从原生 QMessageBox 换成 Fluent MessageBox（与主界面样式一致），
+        # 所以检查 fluent_message_box 的实参，而不是 addButton 调用次数。
+        self.assertEqual(source.count("yes_text="), 1, "冲突框应只有一个主按钮")
+        self.assertEqual(source.count("cancel_text="), 1, "冲突框应只有一个退出按钮")
 
     def test_conflict_dialog_has_two_choices(self):
         source = self._main_source()
