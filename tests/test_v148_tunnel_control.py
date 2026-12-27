@@ -23,9 +23,12 @@ class _FakeProc:
 
     def __init__(self) -> None:
         self.stopped = False
+        # 服务层现在用 running 判断进程是否还活着（cloudflared 可能自行退出）
+        self.running = True
 
     def stop(self) -> None:
         self.stopped = True
+        self.running = False
 
 
 def _ctx(root: Path):

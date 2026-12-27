@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QGuiApplication
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QHeaderView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 from qfluentwidgets import (
     CaptionLabel,
@@ -67,6 +67,10 @@ def _parse_cloud_list(text: str) -> list[list[str]]:
 
 
 class TunnelManagerTab(QWidget):
+    # 运行状态变化的跨线程通知口：服务层在后台线程里 emit，Qt 自动排队到
+    # GUI 线程执行 _on_running_changed，避免从子线程直接改 QTableWidget。
+    running_changed_signal = Signal()
+
     def __init__(self, ctx, controller, signals, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
@@ -174,6 +178,17 @@ class TunnelManagerTab(QWidget):
         self._selected_record = None
         controller.stateChanged.connect(self._on_state)
         signals.tunnels_changed.connect(self._render_local)
+        # cloudflared 自行退出时服务层清理状态并回调这里，刷新按钮与状态列。
+        # 回调可能来自后台的 stdout 读取线程（_watch_exit）或操作线程
+        # （stop_local），直接操作表格会跨线程改 GUI。改经 Qt 信号转投：
+        # 信号跨线程发送时自动排队到接收者所在线程，才是安全的。
+        self.running_changed_signal.connect(self._on_running_changed)
+        self.ctx.services.manager.on_running_changed = self.running_changed_signal.emit
+        self._render_local()
+        self._sync_local_buttons()
+
+    def _on_running_changed(self) -> None:
+        """运行状态在后台变了（进程自行退出）：刷新表格与按钮。"""
         self._render_local()
         self._sync_local_buttons()
 
@@ -186,17 +201,37 @@ class TunnelManagerTab(QWidget):
         self._sync_local_buttons(busy=busy)
 
     def _sync_local_buttons(self, *, busy: bool | None = None) -> None:
-        """启动/停止/编辑三键的可用性只在这里算，避免多处判断不一致。"""
+        """启动/停止/编辑三键的可用性只在这里算，避免多处判断不一致。
+
+        规则（用户明确要求：按钮要跟随实际状态，不能点了没反应）：
+          * 未选中记录      → 三键全禁
+          * 有操作进行中    → 三键全禁
+          * 选中项正在运行  → 启动禁用并显示「运行中」，停止可点
+          * 选中项未运行    → 启动可点，停止禁用（没有可停的东西）
+        启动按钮在已运行时禁用，避免点了之后 `start_local` 静默 return
+        ——那正是用户说的「已经启动了则没法再点击」的观感来源。
+        """
         if busy is None:
             busy = self.ctx.is_busy()
         record = self._selected_record
         running_name = self.ctx.services.manager.running_name()
-        self.start_btn.setEnabled(not busy and record is not None)
-        # 只有「正在运行的就是这条」时才允许停止
-        self.stop_btn.setEnabled(
-            not busy and bool(running_name) and record is not None and running_name == record.name
+        selected_running = (
+            record is not None and bool(running_name) and running_name == record.name
         )
-        self.edit_btn.setEnabled(not busy and record is not None)
+        has_record = record is not None
+
+        self.start_btn.setEnabled(not busy and has_record and not selected_running)
+        self.start_btn.setText("运行中" if selected_running else "启动")
+        self.start_btn.setToolTip(
+            f"隧道 {record.name} 已在运行；如需应用新配置请先「停止」再「启动」"
+            if selected_running
+            else "按该记录的域名与端口启动命名隧道（在 GUI 内运行，日志写入底部）"
+        )
+        # 只有「正在运行的就是这条」时才允许停止
+        self.stop_btn.setEnabled(not busy and selected_running)
+        self.stop_btn.setText("停止中…" if self.ctx.op_state == OpState.STOPPING else "停止")
+        # 运行中的记录仍可编辑（改完会提示需重启），未选中时禁用
+        self.edit_btn.setEnabled(not busy and has_record)
 
     def _on_cloud_selected(self, row: int, _col: int) -> None:
         name = self.cloud_table.item(row, 1).text() if self.cloud_table.columnCount() > 1 and self.cloud_table.item(row, 1) else ""
@@ -307,11 +342,15 @@ class TunnelManagerTab(QWidget):
         except Exception as exc:
             self.ctx.log_bus.error(f"读取本地隧道记录失败：{exc}")
             records = []
+        running_name = self.ctx.services.manager.running_name()
+        # 重建表格会清空选中项；记住原来选的是哪条，渲染后恢复，
+        # 否则每次刷新都会把用户的选择弹回第一行。
+        keep_uuid = self._selected_record.uuid if self._selected_record is not None else ""
         self.local_table.setRowCount(0)
         for record in records:
             row = self.local_table.rowCount()
             self.local_table.insertRow(row)
-            running = self.ctx.services.manager.running_name() == record.name
+            running = running_name == record.name
             values = [
                 record.name,
                 record.uuid,
@@ -322,10 +361,26 @@ class TunnelManagerTab(QWidget):
                 record.created_at,
             ]
             for col, value in enumerate(values):
-                self.local_table.setItem(row, col, QTableWidgetItem(value))
+                item = QTableWidgetItem(value)
+                if col == 5:
+                    # 运行状态列用颜色区分，一眼能看出哪条在跑
+                    item.setForeground(
+                        QBrush(QColor("#16a34a" if running else "#94a3b8"))
+                    )
+                self.local_table.setItem(row, col, item)
         if records:
-            self._show_detail(records[0])
+            # 优先恢复原来的选中行；那条已不存在时退回第一行
+            target_row = 0
+            if keep_uuid:
+                for index in range(self.local_table.rowCount()):
+                    item = self.local_table.item(index, 1)
+                    if item is not None and item.text() == keep_uuid:
+                        target_row = index
+                        break
+            self.local_table.selectRow(target_row)
+            self._on_local_selected(target_row, 0)
         else:
+            self._selected_record = None
             for label in self.detail_labels.values():
                 label.setText("—")
 
