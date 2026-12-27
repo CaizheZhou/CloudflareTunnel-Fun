@@ -16,9 +16,11 @@ from cftunfun.ui.main_window import MainWindow
 
 
 def _resolve_conflict(instance: SingleInstance, running: RunningInstance | None) -> bool:
-    """已有实例在运行：让用户选择重启接管、退出，或多开。
+    """已有实例在运行：让用户选择重启接管或退出。
 
-    返回 True 表示可以继续启动本实例（已完成接管或多开）。
+    本程序是单实例应用，不提供「保留两者」——两个实例会争抢同一条隧道、
+    同一份配置，行为不可预期。
+    返回 True 表示可以继续启动本实例（已完成接管）。
     """
     if running is not None:
         text = (
@@ -33,35 +35,30 @@ def _resolve_conflict(instance: SingleInstance, running: RunningInstance | None)
 
     box = QMessageBox()
     box.setIcon(QMessageBox.Icon.Warning)
-    box.setWindowTitle("CftunFun 已有实例运行")
+    box.setWindowTitle("CftunFun 已在运行")
     box.setText(text)
     box.setInformativeText(
-        "选择处理方式：\n"
+        "本程序只允许运行一个实例。\n\n"
         "· 重启当前实例 —— 结束正在运行的实例，由本实例接管\n"
-        "· 退出 —— 唤起已运行的窗口后关闭本实例\n"
-        "· 保留两者 —— 允许两个实例同时运行（本次有效）"
+        "· 退出 —— 唤起已运行的窗口后关闭本实例"
     )
     restart_btn = box.addButton("重启当前实例", QMessageBox.ButtonRole.DestructiveRole)
     quit_btn = box.addButton("退出", QMessageBox.ButtonRole.RejectRole)
-    multi_btn = box.addButton("保留两者", QMessageBox.ButtonRole.AcceptRole)
     box.setDefaultButton(quit_btn)
     box.exec()
 
-    clicked = box.clickedButton()
-    if clicked is restart_btn:
+    if box.clickedButton() is restart_btn:
         # 请旧实例退出，然后等待它释放锁并接管
-        instance.request_shutdown()
+        instance.request_shutdown(running.endpoint if running else "")
         if instance.take_over():
             return True
         QMessageBox.critical(
             None,
             "接管失败",
-            "未能结束已运行的实例（可能被系统拒绝）。\n请手动从托盘退出旧实例后重新启动。",
+            "未能结束已运行的实例（可能被系统拒绝）。\n"
+            "请从托盘菜单退出旧实例，或手动结束该进程后重新启动。",
         )
         return False
-    if clicked is multi_btn:
-        # 多开：本次不持有锁，退出时也不会解锁
-        return True
     # 默认：唤起已有窗口后退出
     instance.request_activation()
     return False
@@ -77,15 +74,12 @@ def main() -> int:
     # 主窗口隐藏到托盘时不能因「无可见窗口」而退出
     app.setQuitOnLastWindowClosed(False)
 
-    # 单实例：冲突时让用户决定重启接管 / 退出 / 多开
+    # 单实例：冲突时让用户决定重启接管或退出（不提供多开）
     instance = SingleInstance()
     if not instance.acquire():
         running = instance.query_running()
         if not _resolve_conflict(instance, running):
             return 0
-        if not instance.is_primary:
-            # 选择了「重启当前实例」但 take_over 内部已设 is_primary
-            pass
 
     try:
         ctx = AppContext(PlatformPaths())

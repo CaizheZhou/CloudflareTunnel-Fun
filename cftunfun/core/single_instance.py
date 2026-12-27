@@ -1,14 +1,29 @@
-"""单实例检测、唤起与接管。
+"""单实例检测、唤起与接管（跨版本兼容）。
 
-锁路径固定为 `~/.cftunfun/app-<用户>.lock`（不使用 tempfile.gettempdir()——
-PyInstaller 单文件 EXE 启动时会改写 TMP/TEMP 为本次解压目录，导致每次启动
-锁路径不同、单实例检测失效）。
+## 为什么要兼容多套路径
 
-第二个实例启动时，先向已运行实例发送「activate」握手，读取对方的 PID 与实例名，
-再由第二个实例弹窗让用户选择：
+历史版本用过不同的锁路径与套接字名，如果不全部检查，混跑时检测会失效：
+
+| 版本 | 锁路径 | 套接字名 |
+| --- | --- | --- |
+| v1.1.x | `%TEMP%/cftunfun-app.lock` | 无（只有 QMessageBox） |
+| v1.2.x–v1.3.x | `~/.cftunfun/app.lock` | `cftunfun-single-instance` |
+| v1.4.0+ | `~/.cftunfun/app-<用户>.lock` | `cftunfun-single-instance-<用户>` |
+
+实测问题：v1.3.2 与 v1.4.1 同时启动时互相看不见，可以同时开两个窗口。
+
+因此本模块：
+  1. 依次尝试**所有**历史锁路径，任何一个被占用即视为「已有实例」；
+  2. 依次尝试**所有**历史套接字名做握手（whoami / activate / shutdown）；
+  3. 成为主实例时，在全部路径上都持锁、在全部套接字名上监听，
+     这样无论用户下次启动哪个版本都能被检测到。
+
+第二个实例启动时，先向已运行实例握手读取 PID 与实例名，再由第二个实例弹窗
+让用户选择：
   * 重启当前实例（终止旧进程，接管为新实例）
   * 退出（只唤起已有窗口）
-  * 保留两者（多开，仅本次，不接管锁）
+
+不支持「保留两者」——单实例是本程序的明确约束。
 """
 
 from __future__ import annotations
@@ -17,40 +32,87 @@ import getpass
 import json
 import os
 import socket
-import uuid
+import sys
+import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile, QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
+# 当前版本的套接字名前缀（带用户后缀，见 socket_names()）
 SOCKET_NAME = "cftunfun-single-instance"
 
-
-def socket_name() -> str:
-    """套接字名按当前用户区分，避免多用户/多配置目录互相抢占同名端点。"""
-    return f"{SOCKET_NAME}-{getpass.getuser()}"
 _NOTIFY_TIMEOUT_MS = 1500
 _HANDSHAKE_TIMEOUT_MS = 1500
-
-
-def lock_path() -> Path:
-    """固定锁路径，与配置目录同级（~/.cftunfun/app-<user>.lock）。"""
-    home = Path.home()
-    base = home / ".cftunfun"
-    user = getpass.getuser()
-    return base / f"app-{user}.lock" if os.name == "nt" else base / "app.lock"
-
 
 # 陈旧锁回收阈值：进程被强杀/断电后留下的锁，超过该时间且 PID 已不存在时
 # 由 QLockFile 自动回收。设为 0 会让陈旧锁永久阻塞启动（实测踩到的坑）。
 STALE_LOCK_SECONDS = 30
 
 
-def _new_lock(path: Path) -> QLockFile:
-    lock = QLockFile(str(path))
-    lock.setStaleLockTime(STALE_LOCK_SECONDS * 1000)
-    return lock
+def _user() -> str:
+    try:
+        return getpass.getuser()
+    except Exception:
+        return "default"
+
+
+def lock_paths() -> list[Path]:
+    """所有历史版本用过的锁路径（当前版本优先）。
+
+    顺序即尝试顺序；第一个可用的会被本实例持有，其余若被占用也视为
+    「已有实例在运行」。
+    """
+    home = Path.home()
+    user = _user()
+    paths: list[Path] = []
+    # 当前版本
+    if os.name == "nt":
+        paths.append(home / ".cftunfun" / f"app-{user}.lock")
+    else:
+        paths.append(home / ".cftunfun" / "app.lock")
+    # v1.2.x ~ v1.3.x（POSIX 与 Windows 都用 app.lock）
+    paths.append(home / ".cftunfun" / "app.lock")
+    # v1.1.x：临时目录。PyInstaller 单文件会改写 TMP/TEMP，故该路径对新版不可靠，
+    # 但仍需检查——用户可能正跑着旧版 EXE。
+    try:
+        paths.append(Path(tempfile.gettempdir()) / "cftunfun-app.lock")
+    except Exception:
+        pass
+    # 去重并保持顺序
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for path in paths:
+        key = str(path).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
+def lock_path() -> Path:
+    """当前版本使用的首选锁路径。"""
+    return lock_paths()[0]
+
+
+def socket_names() -> list[str]:
+    """所有历史版本用过的套接字名（当前版本优先）。"""
+    user = _user()
+    names = [f"{SOCKET_NAME}-{user}", SOCKET_NAME]
+    seen: set[str] = set()
+    unique: list[str] = []
+    for name in names:
+        if name not in seen:
+            seen.add(name)
+            unique.append(name)
+    return unique
+
+
+def socket_name() -> str:
+    """当前版本使用的首选套接字名。"""
+    return socket_names()[0]
 
 
 def instance_name() -> str:
@@ -66,10 +128,17 @@ class RunningInstance:
     name: str
     exe: str = ""
     version: str = ""
+    endpoint: str = ""  # 回复来自哪个套接字名，用于定向发送 shutdown
 
     @property
     def label(self) -> str:
         return f"{self.name}（PID：{self.pid}）"
+
+
+def _new_lock(path: Path) -> QLockFile:
+    lock = QLockFile(str(path))
+    lock.setStaleLockTime(STALE_LOCK_SECONDS * 1000)
+    return lock
 
 
 class SingleInstance(QObject):
@@ -80,33 +149,48 @@ class SingleInstance(QObject):
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._lock: QLockFile | None = None
-        self._server: QLocalServer | None = None
+        self._locks: list[QLockFile] = []
+        self._servers: list[QLocalServer] = []
         self._sockets: list[QLocalSocket] = []
         self.is_primary = False
         self.name = instance_name()
-        self._session = uuid.uuid4().hex[:8]
-        self._port = 0
 
     # ---------- 抢占 / 接管 ----------
+    def _try_acquire_all(self) -> tuple[bool, Path | None]:
+        """尝试在全部历史路径上持锁。
+
+        返回 (是否全部成功, 第一个失败的路径)。任一失败说明已有实例在跑。
+        """
+        acquired: list[QLockFile] = []
+        for path in lock_paths():
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                # 目录不可写（权限/只读盘）时跳过该路径，不阻断启动
+                continue
+            lock = _new_lock(path)
+            if lock.tryLock(0):
+                acquired.append(lock)
+            else:
+                for held in acquired:
+                    held.unlock()
+                return False, path
+        self._locks = acquired
+        return True, None
+
     def acquire(self) -> bool:
         """尝试成为主实例。返回 False 表示已有实例在运行（并已尝试唤起它）。"""
-        path = lock_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-
-        lock = _new_lock(path)
-        if not lock.tryLock(0):
-            self._send_command("activate")
+        ok, _busy_path = self._try_acquire_all()
+        if not ok:
+            self.request_activation()
             return False
-
-        self._lock = lock
         self.is_primary = True
-        self._start_server()
+        self._start_servers()
         return True
 
     def query_running(self) -> RunningInstance | None:
         """询问已运行实例的 PID 与实例名；无响应返回 None。"""
-        reply = self._send_command("whoami")
+        reply, endpoint = self._send_command("whoami")
         if not reply:
             return None
         try:
@@ -120,48 +204,55 @@ class SingleInstance(QObject):
             name=str(data.get("name", "")),
             exe=str(data.get("exe", "")),
             version=str(data.get("version", "")),
+            endpoint=endpoint,
         )
 
     def request_activation(self) -> bool:
-        """唤起已运行实例的窗口。"""
-        return bool(self._send_command("activate"))
+        """唤起已运行实例的窗口（向所有历史端点广播）。"""
+        hit = False
+        for name in socket_names():
+            reply, _ = self._send_command("activate", endpoint=name)
+            hit = hit or bool(reply)
+        return hit
 
-    def request_shutdown(self) -> bool:
+    def request_shutdown(self, endpoint: str = "") -> bool:
         """要求已运行实例退出（供新实例接管）。"""
-        return bool(self._send_command("shutdown"))
+        if endpoint:
+            reply, _ = self._send_command("shutdown", endpoint=endpoint)
+            return bool(reply)
+        hit = False
+        for name in socket_names():
+            reply, _ = self._send_command("shutdown", endpoint=name)
+            hit = hit or bool(reply)
+        return hit
 
     def take_over(self) -> bool:
-        """强制接管：等待旧实例释放锁后获取。"""
-        import time
-
-        path = lock_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lock = _new_lock(path)
+        """强制接管：等待旧实例释放锁后获取全部路径。"""
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
-            if lock.tryLock(0):
-                self._lock = lock
+            ok, _ = self._try_acquire_all()
+            if ok:
                 self.is_primary = True
-                self._start_server()
+                self._start_servers()
                 return True
             time.sleep(0.15)
         return False
 
     # ---------- 服务端 ----------
-    def _start_server(self) -> None:
-        server = QLocalServer(self)
-        # 上一次崩溃可能残留套接字文件，先清理再监听
-        QLocalServer.removeServer(socket_name())
-        if not server.listen(socket_name()):
-            return
-        server.newConnection.connect(self._on_new_connection)
-        self._server = server
+    def _start_servers(self) -> None:
+        for name in socket_names():
+            server = QLocalServer(self)
+            # 上一次崩溃可能残留套接字文件，先清理再监听
+            QLocalServer.removeServer(name)
+            if not server.listen(name):
+                server.deleteLater()
+                continue
+            server.newConnection.connect(lambda s=server: self._on_new_connection(s))
+            self._servers.append(server)
 
-    def _on_new_connection(self) -> None:
-        if self._server is None:
-            return
-        while self._server.hasPendingConnections():
-            conn = self._server.nextPendingConnection()
+    def _on_new_connection(self, server: QLocalServer) -> None:
+        while server.hasPendingConnections():
+            conn = server.nextPendingConnection()
             if conn is None:
                 break
             self._sockets.append(conn)
@@ -176,7 +267,7 @@ class SingleInstance(QObject):
             info = {
                 "pid": os.getpid(),
                 "name": self.name,
-                "exe": os.path.abspath(__import__("sys").executable),
+                "exe": os.path.abspath(sys.executable),
                 "version": __version__,
             }
             conn.write(json.dumps(info, ensure_ascii=False).encode("utf-8"))
@@ -197,32 +288,37 @@ class SingleInstance(QObject):
         conn.deleteLater()
 
     # ---------- 客户端 ----------
-    @staticmethod
-    def _send_command(command: str) -> str:
-        """向已运行实例发送命令并读取回复；连接失败返回空串。"""
-        socket_ = QLocalSocket()
-        socket_.connectToServer(socket_name())
-        if not socket_.waitForConnected(_NOTIFY_TIMEOUT_MS):
-            return ""
-        socket_.write(command.encode("utf-8"))
-        socket_.flush()
-        socket_.waitForBytesWritten(_HANDSHAKE_TIMEOUT_MS)
-        if command == "whoami":
+    def _send_command(self, command: str, endpoint: str = "") -> tuple[str, str]:
+        """向已运行实例发送命令并读取回复。
+
+        返回 (回复内容, 实际连上的端点名)；连不上返回 ("", "")。
+        """
+        candidates = [endpoint] if endpoint else socket_names()
+        for name in candidates:
+            socket_ = QLocalSocket()
+            socket_.connectToServer(name)
+            if not socket_.waitForConnected(_NOTIFY_TIMEOUT_MS):
+                socket_.abort()
+                continue
+            socket_.write(command.encode("utf-8"))
+            socket_.flush()
+            socket_.waitForBytesWritten(_HANDSHAKE_TIMEOUT_MS)
             socket_.waitForReadyRead(_HANDSHAKE_TIMEOUT_MS)
-            data = bytes(socket_.readAll()).decode("utf-8", "replace")
+            data = bytes(socket_.readAll()).decode("utf-8", "replace").strip()
             socket_.disconnectFromServer()
-            return data.strip()
-        socket_.waitForReadyRead(_HANDSHAKE_TIMEOUT_MS)
-        socket_.disconnectFromServer()
-        return "ok"
+            if data:
+                return data, name
+        return "", ""
 
     def release(self) -> None:
         """进程退出前释放锁与套接字。"""
-        if self._server is not None:
-            self._server.close()
-            QLocalServer.removeServer(socket_name())
-            self._server = None
-        if self._lock is not None:
-            self._lock.unlock()
-            self._lock = None
+        for server in self._servers:
+            name = server.serverName()
+            server.close()
+            if name:
+                QLocalServer.removeServer(name)
+        self._servers = []
+        for lock in self._locks:
+            lock.unlock()
+        self._locks = []
         self.is_primary = False

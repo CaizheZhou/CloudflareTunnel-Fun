@@ -43,7 +43,6 @@ class MainWindow(FluentWindow):
         self.theme.restore()
         self.theme.changed.connect(self._on_theme_changed)
         self.setWindowIcon(app_icon())
-        self.setMicaEffectEnabled(True)
         self.setWindowTitle("CftunFun · Cloudflare Tunnel 桌面工具")
         self._apply_screen_fit()
         self.navigationInterface.setExpandWidth(220)
@@ -72,6 +71,12 @@ class MainWindow(FluentWindow):
         self.bottom_panel.settings_btn.clicked.connect(lambda: self.switchTo(self.settings_tab))
         central = QWidget(self)
         central.setObjectName("centralContainer")
+        # Mica 是窗口背后的模糊层，只有上层控件真正透明才能透出。
+        # 实测：仅设 QSS `background: transparent` 不够——WA_StyledBackground
+        # 会让控件继续用调色板里的 #000000 填充，把 Mica 整块挡住。
+        # 需要同时关闭 WA_StyledBackground 并让控件不绘制背景。
+        self._make_transparent(central)
+        self._make_transparent(self.stackedWidget)
         vbox = QVBoxLayout(central)
         vbox.setContentsMargins(0, 0, 0, 0)
         vbox.setSpacing(0)
@@ -132,7 +137,9 @@ class MainWindow(FluentWindow):
         ):
             refresh_theme_tree(tab)
         self.bottom_panel.refresh_theme()
-        self.setMicaEffectEnabled(True)
+        # 主题切换后重新应用 Mica（qfluentwidgets 会随主题改窗口底色）
+        self._apply_mica()
+        self.update()
 
     def _on_shutdown_requested(self) -> None:
         """另一个实例要求接管：清理后退出，让出锁。"""
@@ -163,6 +170,43 @@ class MainWindow(FluentWindow):
         self.activateWindow()
         self.tray.notify("CftunFun 已在运行", "已将已打开的窗口切换到前台。", QSystemTrayIcon.MessageIcon.Information)
 
+    def _apply_mica(self) -> None:
+        """应用 Windows 11 Mica 云母效果。
+
+        两个必要条件，缺一不可：
+        1. qfluentwidgets 给窗口设的 QSS 选择器是 `AcrylicWindow{...}`，而实际
+           类名是 `FluentWindow`，选择器不匹配 → background:transparent 从未
+           生效，窗口被不透明底色填满，Mica 完全看不到。按真实类名重写一遍。
+        2. setMicaEffectEnabled 必须在窗口创建后（showEvent）调用，否则 DWM
+           拿不到有效的窗口句柄。
+
+        注意：不能设 WA_NoSystemBackground —— 那会让 Qt 不再清除背景，
+        页面切换时出现上一页残影（实测踩到）。
+        """
+        name = type(self).__name__
+        self.setStyleSheet(
+            f"{name}{{background:transparent}}"
+            "AcrylicWindow{background:transparent}"
+            "MSFluentWindow{background:transparent}"
+            "FluentWindow{background:transparent}"
+        )
+        self.setMicaEffectEnabled(True)
+
+    @staticmethod
+    def _make_transparent(widget: QWidget) -> None:
+        """让控件背景透明，从而透出窗口背后的 Mica 模糊层。
+
+        只用 QSS + WA_StyledBackground=False；不要设 WA_NoSystemBackground，
+        否则 Qt 停止清除背景，页面切换会留下上一页残影。
+        """
+        widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        widget.setAutoFillBackground(False)
+        palette = widget.palette()
+        palette.setColor(palette.ColorRole.Window, Qt.GlobalColor.transparent)
+        palette.setColor(palette.ColorRole.Base, Qt.GlobalColor.transparent)
+        widget.setPalette(palette)
+        widget.setStyleSheet("background: transparent;")
+
     def _apply_screen_fit(self) -> None:
         """按当前屏幕可用区域与 DPI 缩放自适应窗口尺寸并居中，避免高分屏下被裁切。"""
         screen = QGuiApplication.primaryScreen()
@@ -181,6 +225,11 @@ class MainWindow(FluentWindow):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        # Mica 必须在窗口真正创建后应用（__init__ 里 winId 尚未生成，
+        # 那时调用 setMicaEffect 不会生效）
+        if not getattr(self, "_mica_applied", False):
+            self._mica_applied = True
+            self._apply_mica()
         # 多显示器 / 缩放比例变化后，若窗口越界则收回到可用区域内
         screen = QGuiApplication.screenAt(self.geometry().center()) or QGuiApplication.primaryScreen()
         if screen is None:
@@ -205,13 +254,14 @@ class MainWindow(FluentWindow):
             return
         content = QWidget(tab)
         content.setObjectName("scrollContent")
-        content.setStyleSheet("background: transparent;")
+        MainWindow._make_transparent(content)
         content.setLayout(content_layout)
         scroll = QScrollArea(tab)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        MainWindow._make_transparent(scroll)
+        scroll.viewport().setStyleSheet("background: transparent;")
         scroll.setWidget(content)
         wrapper = QVBoxLayout(tab)
         wrapper.setContentsMargins(0, 0, 0, 0)
