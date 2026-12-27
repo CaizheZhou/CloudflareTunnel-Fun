@@ -22,6 +22,7 @@ DEFAULTS: dict[str, Any] = {
     "remember_last_inputs": True,  # 是否记住上次输入
     "check_port_before_start": True,  # 启动前检测本地端口是否有服务监听
     "check_update_on_startup": True,  # 启动时静默检查更新
+    "check_connectivity_on_startup": True,  # 启动时检测能否连上 Cloudflare
     "skipped_version": "",  # 用户选择「跳过此版本」时记录
     "theme": "system",  # 主题：system / light / dark
     "autostart_minimize_to_tray": True,  # 开机自启动后是否自动最小化到托盘

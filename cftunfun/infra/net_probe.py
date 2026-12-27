@@ -226,6 +226,11 @@ def _probe_now(
 # 不会出现「检查更新用直连、下载却换成镜像」这种前后不一致。
 _session_choice: RouteChoice | None = None
 _session_lock = threading.Lock()
+# 正在探测时其它线程在这里等，而不是各探一遍。
+# 用独立 Event 而不是长时间持有 _session_lock：探测要 1.4s，持锁期间
+# reset_session_route() 之类的调用全被堵住，测试里会互相拖死。
+_session_ready = threading.Event()
+_session_probing = False
 
 
 def session_route(*, cancel: threading.Event | None = None) -> RouteChoice:
@@ -233,12 +238,39 @@ def session_route(*, cancel: threading.Event | None = None) -> RouteChoice:
 
     多个线程同时首次调用时只有第一个真正探测，其余等它出结果，
     避免启动阶段并发拉起多轮探测。
+
+    注意不要在 `_session_lock` 里做网络探测：探测 1.4s 起步，
+    持锁会让所有取通道的调用（含测试清理）一起卡住。
     """
-    global _session_choice
+    global _session_choice, _session_probing
+
+    while True:
+        with _session_lock:
+            if _session_choice is not None:
+                return _session_choice
+            if not _session_probing:
+                _session_probing = True
+                _session_ready.clear()
+                break
+        # 别人正在探测：等它完成再重试（期间可能已被 cancel）
+        _session_ready.wait(timeout=PROBE_TIMEOUT + 2.0)
+        if cancel is not None and cancel.is_set():
+            # 取消时不能返回 None，给一个「全不可用」的结果让调用方走降级
+            return _probe_now(cancel=cancel)
+
+    try:
+        choice = _probe_now(cancel=cancel)
+    except BaseException:
+        with _session_lock:
+            _session_probing = False
+        _session_ready.set()
+        raise
+
     with _session_lock:
-        if _session_choice is None:
-            _session_choice = _probe_now(cancel=cancel)
-        return _session_choice
+        _session_choice = choice
+        _session_probing = False
+    _session_ready.set()
+    return choice
 
 
 def probe_channels(
@@ -265,10 +297,17 @@ def warm_up(*, cancel: threading.Event | None = None) -> RouteChoice:
 
 
 def reset_session_route() -> None:
-    """清掉会话缓存（测试用；也用于用户手动切换网络后重新探测）。"""
+    """清掉会话缓存（测试用；也用于用户手动切换网络后重新探测）。
+
+    不等待正在进行的探测：那会让清理路径卡在网络超时上。
+    缓存清空后，正在探测的那个线程写回结果也不会覆盖——它写完时
+    `_session_choice` 可能已被置空，下次调用会重新探测，符合预期。
+    """
     global _session_choice
     with _session_lock:
         _session_choice = None
+        # 清掉「已完成」标记，让下一次调用重新走探测流程
+        _session_ready.clear()
 
 
 def resolve_url(url: str, use_mirror: bool, prefix: str | None = None) -> str:

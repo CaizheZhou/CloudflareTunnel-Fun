@@ -1,3 +1,3 @@
 """cftunfun desktop GUI — Cloudflare Tunnel 桌面工具。"""
 
-__version__ = "1.5.7"
+__version__ = "1.5.8"

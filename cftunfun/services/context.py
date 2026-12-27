@@ -55,7 +55,14 @@ class AppContext:
 
         放后台线程：探测要等网络，绝不能挡住窗口出现。
         """
+        import os
+
         from ..infra import net_probe
+
+        # 测试环境不预热：后台线程会一直占着 session_route 的锁去等网络，
+        # 后续用例取通道时全堵在这把锁上，整套测试从 50s 拖到超时。
+        if os.environ.get("CFTUNFUN_NO_WARMUP"):
+            return
 
         def run() -> None:
             try:

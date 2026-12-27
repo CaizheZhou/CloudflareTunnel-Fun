@@ -166,6 +166,15 @@ class QuickTunnelTab(QWidget):
 
         demo_actions = QHBoxLayout()
         demo_actions.setSpacing(10)
+        # 一键把三步做完（启动服务 → 填入本地端口 → 本机打开），
+        # 用户不必自己串联——原来要按顺序点三个按钮，容易漏掉中间一步。
+        self.demo_quick_btn = PrimaryPushButton(FluentIcon.PLAY, "一键启动并填入端口", self)
+        self.demo_quick_btn.setFixedHeight(34)
+        self.demo_quick_btn.setToolTip(
+            "启动本地演示页面，自动把它填入「本地端口」，并在浏览器打开确认"
+        )
+        self.demo_quick_btn.clicked.connect(self._demo_quick_start)
+        demo_actions.addWidget(self.demo_quick_btn)
         self.demo_start_btn = PushButton(FluentIcon.PLAY, "启动测试服务", self)
         self.demo_start_btn.setFixedHeight(34)
         self.demo_start_btn.clicked.connect(self._demo_start)
@@ -209,7 +218,7 @@ class QuickTunnelTab(QWidget):
         guide = SectionCard("快速上手", "默认附加 --edge-ip-version 4 --protocol http2，国内外网络优化参数能力探测不通过时不会静默降级", self, FluentIcon.INFO)
         for index, text in enumerate(
             [
-                "手头没有本地服务时，先点上面「启动测试服务」，再点「填入本地端口」；有现成服务则直接填它监听的端口",
+                "手头没有本地服务时，点上面「一键启动并填入端口」——它会启动演示页面、把端口填好并在浏览器打开；有现成服务则直接填它监听的端口",
                 "在底部状态区确认 cloudflared 已检测到并显示版本号；缺失可点「一键安装」",
                 "核对端口与可选 Host 请求头，点击「启动」后复制临时 trycloudflare.com 地址；用浏览器访问该地址，看到测试页面即穿透成功",
                 "用完点「停止」；测试服务可单独保留或一并停止",
@@ -318,6 +327,31 @@ class QuickTunnelTab(QWidget):
             notify_warning(self, "端口无服务", f"{result.detail}；可点「启动测试服务」临时起一个演示页面")
 
     # ---------- 本地测试服务 ----------
+    def _demo_quick_start(self) -> None:
+        """一键：启动本地测试服务 → 填入本地端口 → 浏览器打开确认。
+
+        用户要的是「在本地启动一个网页供测试穿透」，而不是记住三个按钮的
+        先后顺序。已经启动过就只补后两步，不重复拉起服务。
+        """
+        if not self.ctx.services.demo.running:
+            self._demo_start()
+            if not self.ctx.services.demo.running:
+                return  # 启动失败，_demo_start 已经报过错
+        port = self.ctx.services.demo.port
+        if not port:
+            notify_warning(self, "测试服务未运行", "无法获取端口，请重试")
+            return
+        self.port_edit.setText(str(port))
+        # 本机先打开确认页面能访问，再去建隧道——顺序反了会让人怀疑是
+        # 隧道的问题，其实本地服务没起来。
+        self._demo_open_local()
+        notify_success(
+            self,
+            "已就绪",
+            f"测试服务端口 {port} 已填入本地端口，浏览器已打开本机页面。"
+            "现在点「启动快速隧道」即可获得公网地址。",
+        )
+
     def _demo_start(self) -> None:
         text = self.demo_port_edit.text().strip()
         port = 0
@@ -359,6 +393,8 @@ class QuickTunnelTab(QWidget):
         self.demo_fill_btn.setEnabled(running)
         self.demo_open_btn.setEnabled(running)
         self.demo_port_edit.setEnabled(not running)
+        # 一键按钮始终可用：服务已在跑时它只补「填入端口 + 打开浏览器」
+        self.demo_quick_btn.setEnabled(True)
 
     def _demo_fill_port(self) -> None:
         port = self.ctx.services.demo.port

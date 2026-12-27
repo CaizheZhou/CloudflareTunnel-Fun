@@ -214,6 +214,10 @@ class TestDialogParentsAreWindows(unittest.TestCase):
         import os
 
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        # 这些用例会真的构造 MainWindow，而它的启动流程包含通道预热与
+        # 连通性检测——两者都走网络，检测失败还会 exec() 一个模态框。
+        # 不关掉的话 discover 模式会卡死在那个 exec() 上（实测如此）。
+        os.environ["CFTUNFUN_NO_WARMUP"] = "1"
         from PySide6.QtWidgets import QApplication
 
         cls.app = QApplication.instance() or QApplication([])

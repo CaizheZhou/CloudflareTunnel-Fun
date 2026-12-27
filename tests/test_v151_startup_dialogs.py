@@ -122,9 +122,25 @@ class TestFluentMessageBoxRuntime(unittest.TestCase):
             "· 重启当前实例 —— 结束正在运行的实例，由本实例接管\n"
             "· 退出 —— 唤起已运行的窗口后关闭本实例"
         )
-        return fluent_message_box(
+        box = fluent_message_box(
             "CftunFun 已在运行", body, yes_text="重启当前实例", cancel_text="退出"
         )
+        # 每个用例都必须关掉它：MaskDialogBase 在 showEvent 里起一个淡入
+        # QPropertyAnimation + QGraphicsOpacityEffect，留着不关的话多个
+        # 弹窗叠在一起，discover 模式下跑完这批用例后事件循环会卡死
+        # （单独跑这个文件却正常，所以之前一直没暴露）。
+        self.addCleanup(self._dispose, box)
+        return box
+
+    def _dispose(self, box) -> None:
+        try:
+            box.close()
+            box.deleteLater()
+        except RuntimeError:
+            pass
+        # 推进几帧，让 close 的淡出动画和 deleteLater 真正完成
+        for _ in range(3):
+            self.app.processEvents()
 
     def test_is_fluent_messagebox_not_native(self):
         from qfluentwidgets import MessageBox

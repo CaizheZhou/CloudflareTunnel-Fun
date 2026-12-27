@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .auth_service import AuthService
+from .connectivity_service import ConnectivityService
 from .demo_server import DemoServer
 from .installer_service import InstallerService
 from .named_tunnel_service import NamedTunnelService
@@ -29,3 +30,5 @@ class ServiceBundle:
         self.token_check = TokenCheckService(ctx)
         # 本地测试 Web 服务：给用户一个可直接穿透的演示页面（纯标准库）
         self.demo = DemoServer()
+        # 启动连通性检测：DNS / Cloudflare / 隧道边缘 / 更新通道
+        self.connectivity = ConnectivityService(ctx)

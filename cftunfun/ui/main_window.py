@@ -15,7 +15,15 @@ from ..core.theme import ThemeManager
 from ..services.context import AppContext
 from .about import app_icon
 from .about_tab import AboutTab
-from .common import ACCENT, fill_message_box, notify_error, query_latest_version_async, refresh_theme_tree
+from .common import (
+    ACCENT,
+    fill_message_box,
+    notify_error,
+    notify_success,
+    notify_warning,
+    query_latest_version_async,
+    refresh_theme_tree,
+)
 from .log_panel import BottomPanel
 from .settings_tab import SettingsTab
 from .signals import AppSignals
@@ -283,6 +291,11 @@ class MainWindow(FluentWindow):
             self.bottom_panel.refresh_status()
             # 版本查询放到独立线程，不占全局操作锁
             QTimer.singleShot(200, self._query_cloudflared_version)
+            # 本地检测完再测网络：两者都要用全局锁，串行避免互相挤掉。
+            # 延迟 1.2s 而不是 0——构造 MainWindow 的测试会 processEvents()
+            # 几轮，延迟太短会在测试里真的跑网络检测并 exec() 出模态框，
+            # 整个测试进程卡死在 exec()（实测卡住的位置就在这里）。
+            QTimer.singleShot(1200, self._startup_connectivity)
 
         self.controller.run(
             OpState.DETECTING,
@@ -290,6 +303,54 @@ class MainWindow(FluentWindow):
             on_success=ok,
             on_error=lambda msg: (self.bottom_panel.refresh_status(), notify_error(self, "启动检测异常", msg)),
         )
+
+    def _startup_connectivity(self) -> None:
+        """启动连通性检测：确认本机能连上 Cloudflare。
+
+        用户要求「打开软件需要先进行的，测试能否连接到 cloudflare 服务」。
+        只在**失败时**弹窗——全通时静默写日志，不打扰用户；但失败必须
+        明确告知，否则用户会以为隧道打不开是程序的问题。
+
+        测试环境跳过：构造 MainWindow 的用例会触发 QTimer(0) → 这里真的
+        跑网络检测并 exec() 一个模态框，整个测试进程就卡死在 exec() 上。
+        """
+        import os
+
+        if os.environ.get("CFTUNFUN_NO_WARMUP"):
+            return
+        if not self.ctx.settings.get("check_connectivity_on_startup"):
+            return
+
+        def work(cancel):
+            return self.ctx.services.connectivity.check(cancel=cancel)
+
+        def ok(result) -> None:
+            self.bottom_panel.refresh_status()
+            if result.all_ok:
+                notify_success(
+                    self, "网络连通", f"可以连接 Cloudflare，{result.elapsed:.1f}s 内完成检测"
+                )
+                return
+            self._show_connectivity_box(result)
+
+        def err(msg: str) -> None:
+            self.bottom_panel.refresh_status()
+            notify_warning(self, "连通性检测异常", msg)
+
+        self.controller.run(OpState.DETECTING, work, on_success=ok, on_error=err)
+
+    def _show_connectivity_box(self, result) -> None:
+        """失败/部分失败时把每一项结果摊开，告诉用户该修哪里。"""
+        from .common import DANGER, SUCCESS, WARNING
+        from .dialogs import connectivity_box
+
+        retry = connectivity_box(self, result, DANGER, WARNING, SUCCESS)
+        if retry:
+            # 用户点「重新检测」：先清掉会话通道，重新探测才有意义
+            from ..infra import net_probe
+
+            net_probe.reset_session_route()
+            QTimer.singleShot(100, self._startup_connectivity)
 
     def _query_cloudflared_version(self) -> None:
         """后台查询 cloudflared 最新版本（不占用全局操作锁）。"""

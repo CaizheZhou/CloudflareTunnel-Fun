@@ -19,7 +19,16 @@ from qfluentwidgets import (
 from ..core import autostart
 from ..core.theme import MODE_LABELS, ThemeManager
 from ..core.validators import ValidationError, validate_port
-from .common import ACCENT, PageHeader, SectionCard, notify_error, notify_info, notify_success
+from ..core.models import OpState
+from .common import (
+    ACCENT,
+    PageHeader,
+    SectionCard,
+    notify_error,
+    notify_info,
+    notify_success,
+    notify_warning,
+)
 
 
 class SettingsTab(QWidget):
@@ -170,6 +179,28 @@ class SettingsTab(QWidget):
         self.auto_update_switch.setOffText("关")
         auto_update_row.addWidget(self.auto_update_switch)
         update_card.body.addLayout(auto_update_row)
+
+        # 启动连通性检测：连不上 Cloudflare 时隧道必然打不开，提前告知
+        conn_row = QHBoxLayout()
+        conn_col = QVBoxLayout()
+        conn_col.setSpacing(2)
+        conn_col.addWidget(StrongBodyLabel("启动时检测网络连通性", update_card.card))
+        conn_desc = CaptionLabel(
+            "检测 DNS、Cloudflare 服务、隧道边缘节点与更新通道；发现问题时提示",
+            update_card.card,
+        )
+        conn_desc.setWordWrap(True)
+        conn_col.addWidget(conn_desc)
+        conn_row.addLayout(conn_col, 1)
+        self.conn_check_btn = PushButton("立即检测", update_card.card)
+        self.conn_check_btn.setFixedHeight(32)
+        self.conn_check_btn.clicked.connect(self._run_connectivity_now)
+        conn_row.addWidget(self.conn_check_btn)
+        self.conn_switch = SwitchButton(update_card.card)
+        self.conn_switch.setOnText("开")
+        self.conn_switch.setOffText("关")
+        conn_row.addWidget(self.conn_switch)
+        update_card.body.addLayout(conn_row)
         outer.addWidget(update_card)
 
         # ---- 运行日志 ----
@@ -253,6 +284,9 @@ class SettingsTab(QWidget):
         self.tray_switch.setChecked(bool(self.ctx.settings.get("close_to_tray")))
         self.port_edit.setText(str(self.ctx.settings.get("default_port") or 8088))
         self.auto_update_switch.setChecked(bool(self.ctx.settings.get("check_update_on_startup")))
+        self.conn_switch.setChecked(
+            bool(self.ctx.settings.get("check_connectivity_on_startup"))
+        )
         self.remember_switch.setChecked(bool(self.ctx.settings.get("remember_last_inputs")))
         self.autostart_minimize_switch.setChecked(
             bool(self.ctx.settings.get("autostart_minimize_to_tray"))
@@ -269,6 +303,7 @@ class SettingsTab(QWidget):
         self.auto_switch.checkedChanged.connect(self._on_autostart_changed)
         self.autostart_minimize_switch.checkedChanged.connect(self._on_autostart_minimize_changed)
         self.auto_update_switch.checkedChanged.connect(self._on_auto_update_changed)
+        self.conn_switch.checkedChanged.connect(self._on_conn_changed)
         self.remember_switch.checkedChanged.connect(self._on_remember_changed)
 
     # ---------- 主题 ----------
@@ -298,6 +333,44 @@ class SettingsTab(QWidget):
         if self._loading:
             return
         self._save_bool("check_update_on_startup", checked, self.auto_update_switch)
+
+    def _on_conn_changed(self, checked: bool) -> None:
+        if self._loading:
+            return
+        self._save_bool("check_connectivity_on_startup", checked, self.conn_switch)
+
+    def _run_connectivity_now(self) -> None:
+        """立即跑一次连通性检测，结果用弹窗展示（无论成败）。"""
+        from .common import DANGER, SUCCESS, WARNING
+        from .dialogs import connectivity_box
+
+        self.conn_check_btn.setEnabled(False)
+        self.conn_check_btn.setText("检测中…")
+
+        def work(cancel):
+            return self.ctx.services.connectivity.check(cancel=cancel)
+
+        def ok(result) -> None:
+            self.conn_check_btn.setEnabled(True)
+            self.conn_check_btn.setText("立即检测")
+            if result.all_ok:
+                notify_success(
+                    self,
+                    "网络连通",
+                    f"可以连接 Cloudflare，{result.elapsed:.1f}s 内完成检测",
+                )
+                return
+            connectivity_box(self, result, DANGER, WARNING, SUCCESS)
+
+        def err(msg: str) -> None:
+            self.conn_check_btn.setEnabled(True)
+            self.conn_check_btn.setText("立即检测")
+            notify_warning(self, "检测异常", msg)
+
+        if not self.controller.run(OpState.DETECTING, work, on_success=ok, on_error=err):
+            self.conn_check_btn.setEnabled(True)
+            self.conn_check_btn.setText("立即检测")
+            notify_warning(self, "有其它操作正在进行", "请等待当前操作结束后再检测")
 
     def _on_remember_changed(self, checked: bool) -> None:
         if self._loading:
