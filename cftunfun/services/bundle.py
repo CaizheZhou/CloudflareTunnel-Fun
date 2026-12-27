@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .auth_service import AuthService
+from .demo_server import DemoServer
 from .installer_service import InstallerService
 from .named_tunnel_service import NamedTunnelService
 from .quick_tunnel_service import QuickTunnelService
@@ -23,3 +24,5 @@ class ServiceBundle:
         self.named = NamedTunnelService(ctx)
         self.manager = TunnelManagerService(ctx)
         self.update = UpdateService(ctx)
+        # 本地测试 Web 服务：给用户一个可直接穿透的演示页面（纯标准库）
+        self.demo = DemoServer()

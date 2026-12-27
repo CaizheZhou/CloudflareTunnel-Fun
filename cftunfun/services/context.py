@@ -61,4 +61,9 @@ class AppContext:
                 setattr(self, attr, None)
         self.quick_url = ""
         self.named_tunnel_name = ""
+        # 本地测试服务在子线程里跑，进程退出前必须显式关闭端口
+        try:
+            self.services.demo.stop()
+        except Exception:
+            pass
         self.set_state(OpState.IDLE)

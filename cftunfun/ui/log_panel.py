@@ -8,17 +8,29 @@ from __future__ import annotations
 from collections import deque
 from datetime import datetime
 
-from PySide6.QtCore import QObject, QTimer, Signal
-from PySide6.QtGui import QFont, QTextCursor
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QPlainTextEdit, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QGuiApplication, QTextCursor
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QPlainTextEdit,
+    QSizePolicy,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     ComboBox,
     FluentIcon,
+    MessageBox,
     PrimaryPushButton,
     PushButton,
     SearchLineEdit,
+    StrongBodyLabel,
     ToolButton,
     setFont,
 )
@@ -233,27 +245,166 @@ class BottomPanel(QWidget):
             notify_error(self, "导出失败", str(exc))
 
     def _show_capabilities(self) -> None:
+        """能力探测详情：用表格展示，可选中复制，并给出操作建议。"""
+        status = self.ctx.binary_status
+        if not status.found:
+            notify_info(
+                self,
+                "能力探测详情",
+                "尚未检测到 cloudflared，请先执行「重新检测」或「一键安装」",
+            )
+            return
+        caps = status.capabilities
+        self.ctx.log_bus.info(
+            f"查看能力探测详情：版本 {status.version or '未知'}，"
+            f"host-header={caps.http_host_header}, "
+            f"edge-ip-version={caps.edge_ip_version}, "
+            f"protocol={caps.protocol}, probed={caps.probed}"
+        )
+        self._build_capabilities_box().exec()
+
+    def _build_capabilities_box(self) -> MessageBox:
+        """构建能力探测详情对话框。
+
+        单独成函数便于离屏渲染验证。旧版把 MessageBox 当普通容器并写死
+        640x480，字体放大后结论段落会被裁掉；这里改为按内容实际 sizeHint
+        决定窗口尺寸，列宽也给定值，避免参数名与状态被截断。
+        """
         status = self.ctx.binary_status
         caps = status.capabilities
-        if not status.found:
-            notify_info(self, "能力探测详情", "尚未检测到 cloudflared，先执行「重新检测」或「一键安装」")
-            return
-        text = (
-            f"cloudflared 版本：{status.version or '未知'}\n"
-            f"二进制路径：{status.path}\n\n"
-            f"--http-host-header：{'支持' if caps.http_host_header else '未检测到'}\n"
-            f"--edge-ip-version：{'支持' if caps.edge_ip_version else '未检测到'}\n"
-            f"--protocol：{'支持' if caps.protocol else '未检测到'}\n\n"
-            f"探测状态：{'已完成' if caps.probed else '失败'}"
-            + (f"（{caps.error}）" if caps.error else "")
-        )
-        self.ctx.log_bus.info("能力探测详情：" + text.replace("\n", " | "))
-        from qfluentwidgets import MessageBox
 
-        box = MessageBox("cloudflared 能力探测详情", text, self)
-        box.yesButton.setText("确定")
+        box = MessageBox("cloudflared 能力探测详情", "", self.window() or self)
+        box.yesButton.setText("关闭")
         box.cancelButton.hide()
-        box.exec()
+        box.contentLabel.hide()
+        box.vBoxLayout.removeWidget(box.contentLabel)
+        box.widget.setMaximumWidth(16777215)
+        box.widget.setMaximumHeight(16777215)
+
+        container = QWidget(box.widget)
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(10)
+
+        # ---- 基本信息 ----
+        layout.addWidget(StrongBodyLabel("运行环境", container))
+        info = CaptionLabel(
+            "cloudflared 版本：{}\n二进制路径：{}".format(
+                status.version or "未知", status.path or "—"
+            ),
+            container,
+        )
+        info.setWordWrap(True)
+        info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(info)
+
+        # ---- 能力表格 ----
+        layout.addWidget(StrongBodyLabel("参数支持情况", container))
+        rows = [
+            ("--http-host-header", caps.http_host_header, "覆盖 Host 请求头（Vite 等场景需要）"),
+            ("--edge-ip-version", caps.edge_ip_version, "强制走 IPv4 边缘节点（国内优化）"),
+            ("--protocol", caps.protocol, "使用 HTTP/2 协议（国内优化）"),
+        ]
+
+        def state_text(ok: bool) -> str:
+            if ok:
+                return "支持"
+            return "未检测到" if caps.probed else "未验证"
+
+        table = QTableWidget(len(rows), 3, container)
+        table.setHorizontalHeaderLabels(["参数", "状态", "用途"])
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setAlternatingRowColors(True)
+        table.verticalHeader().setVisible(False)
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        table.setColumnWidth(0, 190)
+        table.setColumnWidth(1, 92)
+        for index, (flag, ok, purpose) in enumerate(rows):
+            table.setItem(index, 0, QTableWidgetItem(flag))
+            table.setItem(index, 1, QTableWidgetItem(state_text(ok)))
+            table.setItem(index, 2, QTableWidgetItem(purpose))
+        # 表格自身不能滚动：高度 = 表头 + 各行实际高度，多余部分留给结论
+        table.setFixedHeight(
+            header.sizeHint().height() + table.verticalHeader().defaultSectionSize() * len(rows) + 4
+        )
+        layout.addWidget(table)
+
+        # ---- 结论与建议 ----
+        layout.addWidget(StrongBodyLabel("结论", container))
+        # 按缺失项逐条给后果，避免把所有参数的影响一股脑说完
+        impacts = {
+            "--edge-ip-version": "快速隧道无法启动（缺少国内网络优化参数）",
+            "--protocol": "快速隧道无法启动（缺少 HTTP/2 优化参数）",
+            "--http-host-header": "无法自定义 Host 请求头（Vite 等场景不可用）",
+        }
+        if caps.probed:
+            missing = [flag for flag, ok, _purpose in rows if not ok]
+            if missing:
+                detail = "".join(
+                    "· 缺少 {}：{}\n".format(flag, impacts[flag]) for flag in missing
+                )
+                advice = (
+                    "当前 cloudflared 版本不支持以下参数，程序不会静默降级：\n"
+                    + detail
+                    + "建议点击底部「一键更新网关」升级 cloudflared。"
+                )
+            else:
+                advice = "默认优化参数与 Host 请求头均受支持，快速隧道可以正常启动。"
+        else:
+            advice = (
+                "能力探测未成功"
+                + ("：{}".format(caps.error) if caps.error else "")
+                + "。快速隧道启动会被拒绝，建议重新检测或升级 cloudflared 后重试。"
+            )
+        body = BodyLabel(advice, container)
+        body.setWordWrap(True)
+        body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(body)
+
+        # ---- 按钮 ----
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        copy_btn = PushButton("复制详情", container)
+        copy_btn.setFixedHeight(32)
+
+        def copy_all() -> None:
+            lines = [
+                "cloudflared 版本：{}".format(status.version or "未知"),
+                "二进制路径：{}".format(status.path or "—"),
+                "",
+            ]
+            for flag, ok, purpose in rows:
+                lines.append("{}：{}（{}）".format(flag, state_text(ok), purpose))
+            lines.append("")
+            lines.append(
+                "探测状态：{}".format("已完成" if caps.probed else "失败")
+                + ("（{}）".format(caps.error) if caps.error else "")
+            )
+            lines.append("")
+            lines.append(advice)
+            QGuiApplication.clipboard().setText("\n".join(lines))
+            copy_btn.setText("已复制")
+
+        copy_btn.clicked.connect(copy_all)
+        buttons.addWidget(copy_btn)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+
+        box.vBoxLayout.insertWidget(1, container)
+        box.vBoxLayout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
+        # 窗口尺寸跟随内容：换字体或高 DPI 时不会裁掉结论与按钮
+        container.setMinimumWidth(620)
+        size = box.widget.sizeHint()
+        box.widget.setMinimumSize(size)
+        box.widget.resize(size)
+        return box
 
     # ---------- 状态与命令 ----------
     def refresh_status(self) -> None:

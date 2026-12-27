@@ -49,20 +49,31 @@ SimpleCardWidget:hover, CardWidget:hover {{
 CARD_QSS = card_qss()
 
 
+def _overlay_parent(parent: QWidget) -> QWidget:
+    """把提示条挂到顶层窗口，而不是调用点传进来的局部控件。
+
+    qfluentwidgets 的 BottomRightInfoBarManager 按 infoBar.parent() 的尺寸定位。
+    从底部状态条（BottomPanel）弹提示时，父控件只有几十像素高，
+    提示条就被挤到状态条上方叠成一条，看起来像压在状态框上。
+    统一挂到顶层窗口，右下角才是「窗口」的右下角。
+    """
+    return parent.window() if parent is not None else parent
+
+
 def notify_success(parent: QWidget, title: str, content: str = "") -> None:
-    InfoBar.success(title, content, orient=Qt.Orientation.Horizontal, isClosable=True, duration=3500, position=InfoBarPosition.TOP_RIGHT, parent=parent)
+    InfoBar.success(title, content, orient=Qt.Orientation.Horizontal, isClosable=True, duration=3500, position=InfoBarPosition.BOTTOM_RIGHT, parent=_overlay_parent(parent))
 
 
 def notify_error(parent: QWidget, title: str, content: str = "") -> None:
-    InfoBar.error(title, content, orient=Qt.Orientation.Horizontal, isClosable=True, duration=6000, position=InfoBarPosition.TOP_RIGHT, parent=parent)
+    InfoBar.error(title, content, orient=Qt.Orientation.Horizontal, isClosable=True, duration=6000, position=InfoBarPosition.BOTTOM_RIGHT, parent=_overlay_parent(parent))
 
 
 def notify_warning(parent: QWidget, title: str, content: str = "") -> None:
-    InfoBar.warning(title, content, orient=Qt.Orientation.Horizontal, isClosable=True, duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=parent)
+    InfoBar.warning(title, content, orient=Qt.Orientation.Horizontal, isClosable=True, duration=4500, position=InfoBarPosition.BOTTOM_RIGHT, parent=_overlay_parent(parent))
 
 
 def notify_info(parent: QWidget, title: str, content: str = "") -> None:
-    InfoBar.info(title, content, orient=Qt.Orientation.Horizontal, isClosable=True, duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=parent)
+    InfoBar.info(title, content, orient=Qt.Orientation.Horizontal, isClosable=True, duration=3000, position=InfoBarPosition.BOTTOM_RIGHT, parent=_overlay_parent(parent))
 
 
 class SectionCard(QWidget):

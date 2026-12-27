@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QFont, QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -90,7 +90,7 @@ class QuickTunnelTab(QWidget):
         outer.addWidget(hero)
 
         # 参数卡片
-        form_card = SectionCard("本地服务参数", "程序不会替你启动本地 HTTP 服务，请先把服务监听在填写的端口上", self, FluentIcon.SETTING)
+        form_card = SectionCard("本地服务参数", "填写你本地 HTTP 服务监听的端口；手头没有服务时可用下方「本地测试服务」临时起一个", self, FluentIcon.SETTING)
         row1 = QHBoxLayout()
         row1.setSpacing(20)
         port_col = QVBoxLayout()
@@ -144,12 +144,75 @@ class QuickTunnelTab(QWidget):
         self.host_edit.textChanged.connect(self._update_command_preview)
         outer.addWidget(form_card)
 
+        # 本地测试服务：手头没有现成 HTTP 服务时，用它验证隧道是否真的打通
+        demo_card = SectionCard(
+            "本地测试服务",
+            "在本机启动一个演示 Web 页面（仅监听 127.0.0.1），启动隧道后用临时地址访问即可确认穿透成功",
+            self,
+            FluentIcon.CONNECT,
+        )
+        demo_row = QHBoxLayout()
+        demo_row.setSpacing(12)
+        self.demo_pill = StatusPill("未启动", WARNING, self)
+        demo_row.addWidget(self.demo_pill)
+        self.demo_port_edit = LineEdit(self)
+        self.demo_port_edit.setFixedWidth(160)
+        self.demo_port_edit.setPlaceholderText("留空自动分配")
+        self.demo_port_edit.setToolTip("测试服务监听端口；留空表示由系统分配一个空闲端口")
+        demo_row.addWidget(StrongBodyLabel("监听端口", self))
+        demo_row.addWidget(self.demo_port_edit)
+        demo_row.addStretch(1)
+        demo_card.body.addLayout(demo_row)
+
+        demo_actions = QHBoxLayout()
+        demo_actions.setSpacing(10)
+        self.demo_start_btn = PushButton(FluentIcon.PLAY, "启动测试服务", self)
+        self.demo_start_btn.setFixedHeight(34)
+        self.demo_start_btn.clicked.connect(self._demo_start)
+        demo_actions.addWidget(self.demo_start_btn)
+        self.demo_stop_btn = PushButton(FluentIcon.CANCEL, "停止", self)
+        self.demo_stop_btn.setFixedHeight(34)
+        self.demo_stop_btn.clicked.connect(self._demo_stop)
+        demo_actions.addWidget(self.demo_stop_btn)
+        self.demo_fill_btn = PushButton(FluentIcon.SYNC, "填入本地端口", self)
+        self.demo_fill_btn.setFixedHeight(34)
+        self.demo_fill_btn.setToolTip("把测试服务的端口写进上面的「本地端口」")
+        self.demo_fill_btn.clicked.connect(self._demo_fill_port)
+        demo_actions.addWidget(self.demo_fill_btn)
+        self.demo_open_btn = PushButton(FluentIcon.GLOBE, "本机打开", self)
+        self.demo_open_btn.setFixedHeight(34)
+        self.demo_open_btn.clicked.connect(self._demo_open_local)
+        demo_actions.addWidget(self.demo_open_btn)
+        demo_actions.addStretch(1)
+        demo_card.body.addLayout(demo_actions)
+
+        self.demo_url_label = QLabel("未启动", self)
+        self.demo_url_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.demo_url_label.setStyleSheet(self._url_qss(active=False))
+        setFont(self.demo_url_label, 18, QFont.Weight.DemiBold)
+        demo_card.body.addWidget(self.demo_url_label)
+
+        self.demo_token_label = CaptionLabel("", self)
+        self.demo_token_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        demo_card.body.addWidget(self.demo_token_label)
+
+        self.demo_hits_label = CaptionLabel("尚无访问记录", self)
+        self.demo_hits_label.setWordWrap(True)
+        demo_card.body.addWidget(self.demo_hits_label)
+        outer.addWidget(demo_card)
+
+        # 访问记录靠轮询刷新：HTTP 处理在子线程，只能由 UI 线程读取快照
+        self._demo_timer = QTimer(self)
+        self._demo_timer.setInterval(1000)
+        self._demo_timer.timeout.connect(self._demo_refresh_hits)
+
         guide = SectionCard("快速上手", "默认附加 --edge-ip-version 4 --protocol http2，国内外网络优化参数能力探测不通过时不会静默降级", self, FluentIcon.INFO)
         for index, text in enumerate(
             [
-                "在目标端口（默认 8088）自行启动本地 HTTP 服务并确认监听中；可点「检测端口」快速验证",
+                "手头没有本地服务时，先点上面「启动测试服务」，再点「填入本地端口」；有现成服务则直接填它监听的端口",
                 "在底部状态区确认 cloudflared 已检测到并显示版本号；缺失可点「一键安装」",
-                "核对端口与可选 Host 请求头，点击「启动」后复制临时 trycloudflare.com 地址；用完点「停止」",
+                "核对端口与可选 Host 请求头，点击「启动」后复制临时 trycloudflare.com 地址；用浏览器访问该地址，看到测试页面即穿透成功",
+                "用完点「停止」；测试服务可单独保留或一并停止",
             ],
             1,
         ):
@@ -188,6 +251,7 @@ class QuickTunnelTab(QWidget):
         self.port_edit.setText(str(self._initial_port()))
         self.host_edit.setText(self._initial_host())
         self._update_command_preview()
+        self._demo_sync_buttons()
 
     def _initial_port(self) -> int:
         """上次使用的端口优先；未记录或已关闭记忆时用默认端口。"""
@@ -225,6 +289,8 @@ class QuickTunnelTab(QWidget):
         self.url_label.setStyleSheet(self._url_qss(active=bool(self.ctx.quick_url)))
         if hasattr(self, "cmd_preview"):
             self.cmd_preview.setStyleSheet(self._cmd_qss())
+        if hasattr(self, "demo_url_label"):
+            self.demo_url_label.setStyleSheet(self._url_qss(active=self.ctx.services.demo.running))
 
     def _update_command_preview(self) -> None:
         try:
@@ -249,7 +315,79 @@ class QuickTunnelTab(QWidget):
         else:
             self.port_hint.setText(f"✗ 端口 {port} 未检测到监听：{result.detail}")
             self.port_hint.setStyleSheet(f"color: {WARNING};")
-            notify_warning(self, "端口无服务", f"{result.detail}；程序不会替你启动本地服务")
+            notify_warning(self, "端口无服务", f"{result.detail}；可点「启动测试服务」临时起一个演示页面")
+
+    # ---------- 本地测试服务 ----------
+    def _demo_start(self) -> None:
+        text = self.demo_port_edit.text().strip()
+        port = 0
+        if text:
+            try:
+                port = validate_port(text, default=0)
+            except Exception as exc:
+                notify_error(self, "端口非法", str(exc))
+                return
+        try:
+            info = self.ctx.services.demo.start(port)
+        except RuntimeError as exc:
+            notify_error(self, "测试服务启动失败", str(exc))
+            return
+        self.demo_port_edit.setText(str(info.port))
+        self.demo_url_label.setText(info.url)
+        self.demo_url_label.setStyleSheet(self._url_qss(active=True))
+        self.demo_token_label.setText(f"会话校验码 {info.token} · 公网访问时页面显示的校验码应与之一致")
+        self.demo_pill.set_status("运行中 · 仅监听 127.0.0.1", SUCCESS)
+        self._demo_timer.start()
+        notify_success(self, "测试服务已启动", f"{info.url}（本机可直接打开）")
+        self._demo_sync_buttons()
+
+    def _demo_stop(self) -> None:
+        self.ctx.services.demo.stop()
+        self._demo_timer.stop()
+        self.demo_url_label.setText("未启动")
+        self.demo_url_label.setStyleSheet(self._url_qss(active=False))
+        self.demo_token_label.setText("")
+        self.demo_hits_label.setText("尚无访问记录")
+        self.demo_pill.set_status("未启动", WARNING)
+        notify_info(self, "测试服务已停止", "本地演示页面已关闭")
+        self._demo_sync_buttons()
+
+    def _demo_sync_buttons(self) -> None:
+        running = self.ctx.services.demo.running
+        self.demo_start_btn.setEnabled(not running)
+        self.demo_stop_btn.setEnabled(running)
+        self.demo_fill_btn.setEnabled(running)
+        self.demo_open_btn.setEnabled(running)
+        self.demo_port_edit.setEnabled(not running)
+
+    def _demo_fill_port(self) -> None:
+        port = self.ctx.services.demo.port
+        if not port:
+            notify_warning(self, "测试服务未运行", "先点「启动测试服务」")
+            return
+        self.port_edit.setText(str(port))
+        notify_success(self, "已填入本地端口", f"本地端口 = {port}，现在可以启动隧道")
+
+    def _demo_open_local(self) -> None:
+        url = self.demo_url_label.text()
+        if self.ctx.services.demo.running:
+            QDesktopServices.openUrl(QUrl(url))
+        else:
+            notify_warning(self, "测试服务未运行", "先点「启动测试服务」")
+
+    def _demo_refresh_hits(self) -> None:
+        if not self.ctx.services.demo.running:
+            self._demo_timer.stop()
+            return
+        hits = self.ctx.services.demo.state.snapshot()
+        if not hits:
+            self.demo_hits_label.setText("尚无访问记录 · 用公网地址访问一次即可看到")
+            return
+        lines = []
+        for hit in hits[-3:][::-1]:
+            lines.append(f"{hit.when}  {hit.method} {hit.path}  来自 {hit.client}  Host={hit.host_header or '（空）'}")
+        self.demo_hits_label.setText("最近访问（共 {} 次）\n{}".format(len(hits), "\n".join(lines)))
+
 
     def _on_auto_copy(self, checked: bool) -> None:
         self._auto_copy = checked
