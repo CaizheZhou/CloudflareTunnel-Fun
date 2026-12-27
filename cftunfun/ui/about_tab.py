@@ -218,8 +218,10 @@ class AboutTab(QWidget):
 
     def _apply_qr(self, info) -> None:
         if info.qr_path is None:
+            # 这里只给用户看状态。「请把图片放到仓库 donate/qrcode.png」是维护者
+            # 的操作提示，终端用户无法执行，不该出现在界面上。
             self._qr_label.setPixmap(QPixmap())
-            self._qr_label.setText(chr(10).join(["暂无收款码", "", "请把收款码图片放到仓库", "donate/qrcode.png"]))
+            self._qr_label.setText("暂无收款码")
             self._qr_label.setStyleSheet(f"color: {palette().text_secondary}; font-size: 12px;")
             return
         pix = QPixmap(str(info.qr_path))
