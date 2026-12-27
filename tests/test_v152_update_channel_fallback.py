@@ -28,6 +28,7 @@ import requests
 from cftunfun.infra.net_probe import MIRROR_PREFIXES, ProbeResult, RouteChoice
 from cftunfun.infra.update_client import (
     ChecksumError,
+    asset_name_for_platform,
     ReleaseClient,
     UpdateError,
     UpdateInfo,
@@ -218,10 +219,13 @@ class TestFetchLatestFallsBack(unittest.TestCase):
         """实测：API 直连正常，但按 tag 取 latest.json 直连超时。"""
         client = ReleaseClient()
         client.route = _choice(direct_ok=True)
+        # 资产名必须按当前平台生成：CI 在 Ubuntu 上跑，
+        # 写死 cftunfun-windows-x64.exe 会让测试只在 Windows 通过。
+        asset = asset_name_for_platform()
         manifest = {
             "version": "1.5.2",
             "assets": {
-                "cftunfun-windows-x64.exe": {
+                asset: {
                     "size": 100,
                     "sha256": "a" * 64,
                     "url": "https://github.com/o/r/releases/download/v1.5.2/x.exe",
@@ -256,7 +260,7 @@ class TestFetchLatestFallsBack(unittest.TestCase):
             "html_url": "https://github.com/o/r/releases/tag/v1.5.2",
             "assets": [
                 {
-                    "name": "cftunfun-windows-x64.exe",
+                    "name": asset_name_for_platform(),
                     "size": 100,
                     "digest": "sha256:" + "b" * 64,
                     "browser_download_url": "https://github.com/o/r/x.exe",
