@@ -68,10 +68,12 @@ pyinstaller --noconfirm --clean --onefile --windowed --name cftunfun --icon asse
 **完整性校验（强制，不可跳过）**：
 
 1. Release 附带 `latest.json` 清单（CI 自动生成），含版本、文件大小、SHA256；
-2. 清单缺失时回退 GitHub API 的 `digest` 字段；
-3. 下载过程实时计算 SHA256，同时校验字节数；
-4. **任一不符即删除临时文件并拒绝安装**，报「安全校验失败」；
-5. 若两个来源都没有可信 SHA256，直接拒绝自动更新，提示手动下载并核对 `.sha256`。
+2. 版本来源先用 GitHub API 取准确 tag，再按 tag 的精确地址取清单 —— 因为
+   `/releases/latest/download/` 是 CDN 缓存路径，新版本发布后短时间仍可能返回上一版清单；
+3. 清单版本与 API tag 不一致即判定清单不可信，回退 API 的 `digest` 字段；
+4. 下载过程实时计算 SHA256，同时校验字节数；
+5. **任一不符即删除临时文件并拒绝安装**，报「安全校验失败」；
+6. 若所有来源都没有可信 SHA256，直接拒绝自动更新，提示手动下载并核对 `.sha256`。
 
 **安装方式**：已打包 EXE 会把新版本写为 `cftunfun.exe.new`，退出后由批处理替换并重启；源码运行模式只提示到发布页下载。
 

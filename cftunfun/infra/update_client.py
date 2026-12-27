@@ -175,41 +175,60 @@ class ReleaseClient:
         return choice
 
     def fetch_latest(self, *, cancel: threading.Event | None = None) -> UpdateInfo:
-        """获取最新版本信息：优先 latest.json 清单，回退 GitHub API。"""
+        """获取最新版本信息。
+
+        顺序很重要：`/releases/latest/download/<asset>` 是 CDN 缓存地址，新版本发布后
+        短时间内仍可能返回上一个版本的清单。因此先用 API 拿准确 tag，再按 tag 的
+        精确地址取 latest.json，最后才回退到 API 自带的资产信息。
+        """
         choice = self.route or self.probe(cancel=cancel)
         if not choice.available:
             raise UpdateError(choice.reason)
 
-        # 主路径：Release 页面同目录的 latest.json
-        manifest_url = resolve_url(
-            f"https://github.com/{REPO}/releases/latest/download/{MANIFEST_NAME}",
-            choice.use_mirror,
-        )
+        # 1) API 取准确 tag（不用 /releases/latest/download 这种带缓存的路径）
+        api_url = resolve_url(API_LATEST, choice.use_mirror)
+        api_data: dict[str, Any] | None = None
+        tag = ""
         try:
-            response = _request(manifest_url, cancel=cancel)
+            response = _request(api_url, cancel=cancel)
             try:
-                data = response.json()
+                api_data = response.json()
             finally:
                 response.close()
-            info = _parse_manifest(
-                data,
-                page_url=f"https://github.com/{REPO}/releases",
-                channel=choice.channel_name,
-            )
-            self._log("info", f"已从 latest.json 读取版本 {info.version}")
-            return info
+            tag = str(api_data.get("tag_name", "") if isinstance(api_data, dict) else "").strip()
         except (UpdateError, ValueError) as exc:
-            self._log("warn", f"latest.json 不可用（{exc}），回退 GitHub API")
+            self._log("warn", f"Release API 不可用（{exc}），改用 latest 指针地址")
 
-        api_url = resolve_url(API_LATEST, choice.use_mirror)
-        response = _request(api_url, cancel=cancel)
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise UpdateError("Release API 返回的不是合法 JSON") from exc
-        finally:
-            response.close()
-        return _info_from_api(data, choice.channel_name)
+        # 2) 按 tag 精确地址取清单（无 CDN 缓存问题）
+        if tag:
+            manifest_url = resolve_url(
+                f"https://github.com/{REPO}/releases/download/{tag}/{MANIFEST_NAME}",
+                choice.use_mirror,
+            )
+            try:
+                response = _request(manifest_url, cancel=cancel)
+                try:
+                    data = response.json()
+                finally:
+                    response.close()
+                info = _parse_manifest(
+                    data,
+                    page_url=f"https://github.com/{REPO}/releases/tag/{tag}",
+                    channel=choice.channel_name,
+                )
+                if info.version != normalize(tag):
+                    raise UpdateError(
+                        f"清单版本 {info.version} 与 API tag {normalize(tag)} 不一致"
+                    )
+                self._log("info", f"已从 {tag} 的 latest.json 读取版本 {info.version}")
+                return info
+            except (UpdateError, ValueError) as exc:
+                self._log("warn", f"{tag} 的 latest.json 不可用（{exc}），回退 API 资产信息")
+
+        # 3) 回退：直接用 API 自带的资产大小与 digest
+        if api_data is None:
+            raise UpdateError("无法获取 Release 信息，请检查网络后重试")
+        return _info_from_api(api_data, choice.channel_name)
 
     def download(
         self,

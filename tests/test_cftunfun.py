@@ -589,6 +589,84 @@ class TestDownloadChecksum(unittest.TestCase):
             self.assertEqual(target.read_bytes(), payload)
 
 
+class TestFetchLatestTagPinning(unittest.TestCase):
+    """回归：/releases/latest/download 有 CDN 缓存，会返回上一版清单。
+    必须先用 API 取 tag，再按 tag 精确地址取清单。"""
+
+    def _client(self, api_tag: str, manifest_version: str, manifest_available: bool = True):
+        import cftunfun.infra.update_client as uc
+
+        requested: list[str] = []
+
+        class _Resp:
+            status_code = 200
+
+            def __init__(self, payload):
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+            def close(self):
+                pass
+
+        manifest = {
+            "schema": 1,
+            "version": manifest_version,
+            "notes": "",
+            "assets": {
+                "cftunfun.exe": {
+                    "size": 10,
+                    "sha256": "a" * 64,
+                    "url": f"https://github.com/o/r/releases/download/v{manifest_version}/cftunfun.exe",
+                }
+            },
+        }
+
+        def fake_request(url, *, cancel=None, stream=False):
+            requested.append(url)
+            if "/releases/latest" in url and "download" not in url:
+                return _Resp({"tag_name": api_tag, "assets": [], "html_url": ""})
+            if url.endswith("latest.json"):
+                if not manifest_available:
+                    raise uc.UpdateError("未找到 Release")
+                return _Resp(manifest)
+            raise uc.UpdateError("unexpected url")
+
+        self._orig = uc._request
+        uc._request = fake_request  # type: ignore[assignment]
+        self.addCleanup(lambda: setattr(uc, "_request", self._orig))
+
+        client = uc.ReleaseClient()
+        client.route = type(
+            "R", (), {"use_mirror": False, "available": True, "channel_name": "直连", "reason": ""}
+        )()
+        return client, requested
+
+    def test_uses_tag_pinned_url_not_latest_pointer(self):
+        client, requested = self._client("v1.3.1", "1.3.1")
+        info = client.fetch_latest()
+        self.assertEqual(info.version, "1.3.1")
+        # 关键断言：绝不请求带缓存的 /releases/latest/download/
+        self.assertFalse(
+            any("/releases/latest/download/" in u for u in requested),
+            f"不应请求 latest 缓存路径，实际请求：{requested}",
+        )
+        self.assertTrue(any("/releases/download/v1.3.1/latest.json" in u for u in requested))
+
+    def test_version_mismatch_rejected(self):
+        # tag 是 1.3.1 但清单写 1.3.0 → 视为清单不可信，回退 API
+        client, _ = self._client("v1.3.1", "1.3.0")
+        with self.assertRaises(Exception):
+            client.fetch_latest()
+
+    def test_falls_back_when_manifest_missing(self):
+        client, _ = self._client("v1.3.1", "1.3.1", manifest_available=False)
+        # API 的 assets 为空，无 digest → 明确拒绝而非无校验安装
+        with self.assertRaises(Exception):
+            client.fetch_latest()
+
+
 class TestBinaryUpdateState(unittest.TestCase):
     """底部「一键安装 / 一键更新网关 / 已安装最新」按钮的判定依据。"""
 
