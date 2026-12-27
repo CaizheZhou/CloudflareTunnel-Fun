@@ -186,10 +186,16 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
         "",
         "把本机已运行的 HTTP 服务通过 Cloudflare Tunnel 暴露到公网",
         "",
-        "![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D4?style=flat-square)",
-        "![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)",
-        "![UI](https://img.shields.io/badge/UI-PySide6%20%2B%20Fluent-0A84FF?style=flat-square)",
-        "![License](https://img.shields.io/badge/license-AGPL--3.0%20%2B%20Commercial-important?style=flat-square)",
+        # 徽标必须写在同一行，否则 Markdown 会渲染成多行
+        (
+            '<img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D4?style=flat-square" alt="Platform">'
+            '&nbsp;'
+            '<img src="https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python">'
+            '&nbsp;'
+            '<img src="https://img.shields.io/badge/UI-PySide6%20%2B%20Fluent-0A84FF?style=flat-square" alt="UI">'
+            '&nbsp;'
+            '<img src="https://img.shields.io/badge/license-AGPL--3.0%20%2B%20Commercial-important?style=flat-square" alt="License">'
+        ),
         "",
         "<sub>Windows / Linux · Python 3.12 · PySide6 + Fluent Widgets · AGPL-3.0 + 商业授权</sub>",
         "",
