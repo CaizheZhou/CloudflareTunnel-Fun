@@ -52,6 +52,37 @@ class TestUpdateDialogReadsRightField(unittest.TestCase):
         self.assertNotIn("result.info", block)
 
 
+def _fake_result(latest_version: str, *, available: bool):
+    """构造 UpdateCheckResult 替身，彻底不碰网络。
+
+    原用例只 mock 了 current_version，check() 仍会真实探测通道并拉取
+    GitHub Release；网络抖动或限流时用例会间歇失败（实测出现过一次）。
+    """
+    from cftunfun.infra.net_probe import ProbeResult, RouteChoice
+    from cftunfun.infra.update_client import UpdateInfo
+
+    direct = ProbeResult(name="直连", ok=True, latency=0.5)
+    mirror = ProbeResult(name="gh-proxy.com", ok=True, latency=0.8, prefix="https://gh-proxy.com/")
+    route = RouteChoice(direct=direct, mirror=mirror, use_mirror=False, reason="", probes=[direct])
+    info = UpdateInfo(
+        version=latest_version,
+        notes="",
+        exe_url="",
+        exe_size=0,
+        sha256="0" * 64,
+        page_url="",
+        channel="直连",
+        source="manifest",
+    )
+    return UpdateCheckResult(
+        current="1.0.0",
+        latest=info,
+        update_available=available,
+        route=route,
+        packaged=False,
+    )
+
+
 class TestUpdatePanelCallbackPath(unittest.TestCase):
     """真跑 check()，覆盖 work → on_success → _open_dialog 全链路。"""
 
@@ -109,9 +140,8 @@ class TestUpdatePanelCallbackPath(unittest.TestCase):
             opened: list[str] = []
             with mock.patch.object(
                 type(panel), "_open_dialog", lambda self, r: opened.append(r.latest.version)
-            ), mock.patch(
-                "cftunfun.services.update_service.UpdateService.current_version",
-                new="1.0.0",
+            ), mock.patch.object(
+                ctx.services.update, "check", lambda **kw: _fake_result("9.9.9", available=True)
             ):
                 panel.check(silent=True)
                 for _ in range(4):
@@ -125,9 +155,8 @@ class TestUpdatePanelCallbackPath(unittest.TestCase):
         ctrl = self._sync_controller()
         panel, ctx = self._panel(ctrl)
         try:
-            with mock.patch(
-                "cftunfun.services.update_service.UpdateService.current_version",
-                new="99.0.0",
+            with mock.patch.object(
+                ctx.services.update, "check", lambda **kw: _fake_result("1.0.0", available=False)
             ):
                 panel.check(silent=True)
                 for _ in range(4):
