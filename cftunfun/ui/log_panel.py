@@ -28,7 +28,7 @@ from ..core.models import LogEntry, LogLevel
 from ..core.secret_masker import masker
 from ..services.context import AppContext
 from ..core.theme import palette
-from .common import ACCENT, DANGER, SUCCESS, LogHighlighter, StatusPill, notify_error, notify_success, notify_info
+from .common import ACCENT, DANGER, SUCCESS, LogHighlighter, StatusPill, notify_error, notify_info, notify_success, query_latest_version_async
 
 _LEVEL_LABELS = ["全部级别", "信息", "成功", "警告", "错误", "命令"]
 _LEVEL_MAP = {
@@ -315,10 +315,16 @@ class BottomPanel(QWidget):
     def _on_detect(self) -> None:
         from ..core.models import OpState
 
+        def ok(_status) -> None:
+            self.refresh_status()
+            notify_success(self, "检测完成", self.ctx.binary_status.label)
+            # 版本查询走独立线程，不占全局锁
+            query_latest_version_async(self, self.ctx, self.refresh_status)
+
         self.controller.run(
             OpState.DETECTING,
             lambda cancel: self.ctx.services.installer.detect(cancel),
-            on_success=lambda _: (self.refresh_status(), notify_success(self, "检测完成", self.ctx.binary_status.label)),
+            on_success=ok,
             on_error=lambda msg: (self.refresh_status(), notify_error(self, "重新检测失败", msg)),
         )
 

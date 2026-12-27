@@ -191,3 +191,33 @@ def refresh_theme_tree(root: QWidget) -> None:
             highlighter.rehighlight()
         except Exception:
             pass
+
+
+def query_latest_version_async(owner: QWidget, ctx, on_done=None) -> None:
+    """后台查询 cloudflared 最新版本，不占用全局操作锁。
+
+    该查询要探测多个镜像，弱网下可达数秒；若放进 controller 的全局锁，
+    会让其它页面（如「检查更新」）长时间不可用。
+    """
+    from PySide6.QtCore import QThread, Signal
+
+    if not getattr(ctx.binary_status, "found", False):
+        return
+
+    class _Thread(QThread):
+        done = Signal()
+
+        def run(self_inner) -> None:
+            try:
+                ctx.services.installer.check_latest()
+            except Exception as exc:
+                ctx.log_bus.warn(f"版本查询异常：{exc}")
+            self_inner.done.emit()
+
+    thread = _Thread(owner)
+    if on_done is not None:
+        thread.done.connect(on_done)
+    thread.done.connect(thread.deleteLater)
+    thread.start()
+    # 保持引用，避免线程对象被 GC 回收
+    owner._version_thread = thread

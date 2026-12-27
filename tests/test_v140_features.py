@@ -228,5 +228,104 @@ class TestSingleInstanceRegressions(unittest.TestCase):
         self.assertIn(str(os.getpid()), instance_name())
 
 
+class TestDetectDoesNotBlockGlobalLock(unittest.TestCase):
+    """回归：detect 默认不查询最新版本。
+
+    该查询要探测多个镜像（弱网下数秒），曾与本地检测共用全局操作锁，
+    导致程序启动后 8 秒内「检查更新」等按钮不可用。
+    """
+
+    def test_detect_default_does_not_check_latest(self):
+        from unittest import mock
+
+        from cftunfun.core.models import BinaryStatus
+        from cftunfun.core.platform_paths import PlatformPaths
+        from cftunfun.services.context import AppContext
+        from cftunfun.services.installer_service import InstallerService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AppContext(PlatformPaths(Path(tmp)))
+            service = InstallerService(ctx)
+            called = {"latest": False}
+
+            with mock.patch.object(
+                ctx.cli, "detect", return_value=BinaryStatus(found=True, version="2026.10.3")
+            ), mock.patch.object(
+                ctx.cli,
+                "fetch_latest_version",
+                side_effect=lambda **kw: called.update(latest=True) or "2026.12.2",
+            ):
+                service.detect()
+            self.assertFalse(
+                called["latest"], "detect() 默认不应查询最新版本（会长时间占用全局锁）"
+            )
+
+    def test_check_latest_is_separate(self):
+        from unittest import mock
+
+        from cftunfun.core.models import BinaryStatus
+        from cftunfun.core.platform_paths import PlatformPaths
+        from cftunfun.services.context import AppContext
+        from cftunfun.services.installer_service import InstallerService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AppContext(PlatformPaths(Path(tmp)))
+            ctx.binary_status = BinaryStatus(found=True, version="2026.10.3")
+            service = InstallerService(ctx)
+            with mock.patch.object(ctx.cli, "fetch_latest_version", return_value="2026.12.2"):
+                service.check_latest()
+            self.assertEqual(ctx.binary_status.latest_version, "2026.12.2")
+            self.assertTrue(ctx.binary_status.update_available)
+
+
+class TestControllerRejectionRecoversButtons(unittest.TestCase):
+    """回归：controller 拒绝操作时必须发出信号，否则界面按钮永久禁用。"""
+
+    def test_rejected_emits_signal(self):
+
+        from cftunfun.core.models import OpState
+        from cftunfun.core.platform_paths import PlatformPaths
+        from cftunfun.services.context import AppContext
+        from cftunfun.ui.task_runner import OperationController
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AppContext(PlatformPaths(Path(tmp)))
+            controller = OperationController(ctx)
+            received = []
+            controller.rejected.connect(received.append)
+
+            # 人为占用全局锁，模拟「启动检测正在进行」
+            ctx.state_lock.acquire()
+            try:
+                started = controller.run(OpState.REFRESHING, lambda cancel: None)
+            finally:
+                ctx.state_lock.release()
+
+            self.assertFalse(started)
+            self.assertEqual(received, [OpState.REFRESHING])
+
+    def test_rejection_also_resyncs_state(self):
+
+        from cftunfun.core.models import OpState
+        from cftunfun.core.platform_paths import PlatformPaths
+        from cftunfun.services.context import AppContext
+        from cftunfun.ui.task_runner import OperationController
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AppContext(PlatformPaths(Path(tmp)))
+            controller = OperationController(ctx)
+            states = []
+            controller.stateChanged.connect(states.append)
+
+            ctx.state_lock.acquire()
+            try:
+                controller.run(OpState.REFRESHING, lambda cancel: None)
+            finally:
+                ctx.state_lock.release()
+
+            # 必须补发一次当前状态，让订阅 stateChanged 的页面重算按钮可用性
+            self.assertTrue(states, "被拒绝时也应发出 stateChanged 以恢复界面")
+
+
 if __name__ == "__main__":
     unittest.main()

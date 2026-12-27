@@ -18,7 +18,6 @@ from ..core import autostart
 from ..core.theme import MODE_LABELS, ThemeManager
 from ..core.validators import ValidationError, validate_port
 from .common import ACCENT, PageHeader, SectionCard, notify_error, notify_info, notify_success
-from .update_dialog import UpdatePanel
 
 
 class SettingsTab(QWidget):
@@ -149,10 +148,10 @@ class SettingsTab(QWidget):
         default_card.body.addLayout(remember_row)
         outer.addWidget(default_card)
 
-        # ---- 软件更新 ----
+        # ---- 软件更新（仅开关；检查与安装入口在「关于」页）----
         update_card = SectionCard(
             "软件更新",
-            "通过 GitHub Release 检查新版本；国内直连不可用时自动改用加速镜像，下载后强制校验 SHA256",
+            "更新检查与下载入口在「关于」页",
             self,
             FluentIcon.UPDATE,
         )
@@ -169,9 +168,6 @@ class SettingsTab(QWidget):
         self.auto_update_switch.setOffText("关")
         auto_update_row.addWidget(self.auto_update_switch)
         update_card.body.addLayout(auto_update_row)
-
-        self.update_panel = UpdatePanel(self.ctx, self.controller, update_card.card)
-        update_card.body.addWidget(self.update_panel)
         outer.addWidget(update_card)
 
         # ---- 配置目录 ----

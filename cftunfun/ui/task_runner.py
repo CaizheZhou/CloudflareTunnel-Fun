@@ -50,6 +50,7 @@ class OperationController(QObject):
 
     stateChanged = Signal(object)
     finished = Signal(object, bool)  # op_state, success
+    rejected = Signal(object)  # 请求的操作因互斥锁被占用而未启动
 
     def __init__(self, ctx: AppContext, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -74,6 +75,11 @@ class OperationController(QObject):
     ) -> bool:
         if not self.ctx.state_lock.acquire(blocking=False):
             self.ctx.log_bus.warn("操作进行中，已忽略重复点击")
+            # 通知界面恢复按钮，否则禁用态会永久保留。
+            # 先发 rejected（供需要定制提示的页面使用），再重发一次当前状态，
+            # 让所有订阅 stateChanged 的页面按真实状态重算按钮可用性。
+            self.rejected.emit(op_state)
+            self.stateChanged.emit(self.ctx.op_state)
             return False
         self.ctx.set_state(op_state)
         self.stateChanged.emit(op_state)

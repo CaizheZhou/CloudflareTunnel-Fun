@@ -11,6 +11,7 @@ from qfluentwidgets import (
     PushButton,
     StrongBodyLabel,
     SubtitleLabel,
+    SwitchButton,
 )
 
 from .. import __version__
@@ -19,6 +20,7 @@ from ..core.theme import palette
 from ..infra.donate_client import DonateService
 from .about import AUTHOR, COPYRIGHT, app_icon
 from .common import PageHeader, SectionCard, notify_error
+from .update_dialog import UpdatePanel
 
 
 class AboutTab(QWidget):
@@ -56,6 +58,31 @@ class AboutTab(QWidget):
         top.addLayout(col, 1)
         info_card.body.addLayout(top)
         outer.addWidget(info_card)
+
+        # ---- 软件更新 ----
+        update_card = SectionCard(
+            "软件更新",
+            "通过 GitHub Release 检查新版本；国内直连不可用时自动选最快的加速镜像，下载后强制校验 SHA256",
+            self,
+            FluentIcon.UPDATE,
+        )
+        auto_row = QHBoxLayout()
+        auto_col = QVBoxLayout()
+        auto_col.setSpacing(2)
+        auto_col.addWidget(StrongBodyLabel("启动时自动检查更新", update_card.card))
+        auto_desc = CaptionLabel("发现新版本时弹窗提示；下载与安装始终需要你确认", update_card.card)
+        auto_desc.setWordWrap(True)
+        auto_col.addWidget(auto_desc)
+        auto_row.addLayout(auto_col, 1)
+        self.auto_update_switch = SwitchButton(update_card.card)
+        self.auto_update_switch.setOnText("开")
+        self.auto_update_switch.setOffText("关")
+        auto_row.addWidget(self.auto_update_switch)
+        update_card.body.addLayout(auto_row)
+
+        self.update_panel = UpdatePanel(self.ctx, self.controller, update_card.card)
+        update_card.body.addWidget(self.update_panel)
+        outer.addWidget(update_card)
 
         # ---- 开源许可 ----
         lic_card = SectionCard("开源许可", "本项目以 AGPL-3.0 开源，并提供商业授权", self, FluentIcon.DOCUMENT)
@@ -159,6 +186,10 @@ class AboutTab(QWidget):
         outer.addWidget(stack_card)
         outer.addStretch(1)
 
+        # 更新开关状态
+        self.auto_update_switch.setChecked(bool(self.ctx.settings.get("check_update_on_startup")))
+        self.auto_update_switch.checkedChanged.connect(self._on_auto_update_changed)
+
         # 打赏信息在界面显示后再拉取，避免拖慢页面构造
         QTimer.singleShot(300, lambda: self._load_donate(False))
 
@@ -220,3 +251,11 @@ class AboutTab(QWidget):
         if info.error:
             parts.append(f"（{info.error}）")
         self._sponsor_list.setText(chr(10).join(parts))
+
+    # ---------- 自动检查更新 ----------
+    def _on_auto_update_changed(self, checked: bool) -> None:
+        try:
+            self.ctx.settings.set("check_update_on_startup", bool(checked))
+        except OSError as exc:
+            notify_error(self, "保存设置失败", str(exc))
+            self.auto_update_switch.setChecked(not checked)

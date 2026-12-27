@@ -15,7 +15,7 @@ from ..core.theme import ThemeManager
 from ..services.context import AppContext
 from .about import app_icon
 from .about_tab import AboutTab
-from .common import ACCENT, notify_error, refresh_theme_tree
+from .common import ACCENT, notify_error, query_latest_version_async, refresh_theme_tree
 from .log_panel import BottomPanel
 from .settings_tab import SettingsTab
 from .signals import AppSignals
@@ -118,7 +118,7 @@ class MainWindow(FluentWindow):
         """启动静默检查更新；失败只记日志，不打扰用户。"""
         if not self.ctx.settings.get("check_update_on_startup"):
             return
-        self.settings_tab.update_panel.check(silent=True)
+        self.about_tab.update_panel.check(silent=True)
 
     def _on_theme_changed(self, _palette) -> None:
         """主题切换后刷新自定义样式（Mica 与 Fluent 控件由 setTheme 处理）。"""
@@ -220,14 +220,24 @@ class MainWindow(FluentWindow):
     def _startup_detect(self) -> None:
         def work(cancel):
             self.ctx.log_bus.info("启动检测 cloudflared 与参数能力 ...")
+            # 只做本地检测，不查最新版本——网络查询会拖长全局锁占用时间
             return self.ctx.services.installer.detect(cancel)
+
+        def ok(_status) -> None:
+            self.bottom_panel.refresh_status()
+            # 版本查询放到独立线程，不占全局操作锁
+            QTimer.singleShot(200, self._query_cloudflared_version)
 
         self.controller.run(
             OpState.DETECTING,
             work,
-            on_success=lambda _: self.bottom_panel.refresh_status(),
+            on_success=ok,
             on_error=lambda msg: (self.bottom_panel.refresh_status(), notify_error(self, "启动检测异常", msg)),
         )
+
+    def _query_cloudflared_version(self) -> None:
+        """后台查询 cloudflared 最新版本（不占用全局操作锁）。"""
+        query_latest_version_async(self, self.ctx, self.bottom_panel.refresh_status)
 
     def closeEvent(self, event) -> None:
         running = self.controller.is_busy() or self.ctx.quick_process is not None or self.ctx.named_process is not None

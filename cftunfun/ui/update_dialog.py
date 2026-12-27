@@ -90,7 +90,13 @@ class UpdatePanel(QWidget):
             if not silent:
                 notify_error(self, "检查更新失败", message)
 
-        self.controller.run(OpState.REFRESHING, work, on_success=ok, on_error=err)
+        started = self.controller.run(OpState.REFRESHING, work, on_success=ok, on_error=err)
+        if not started:
+            # 有其它操作正在执行（如启动检测），恢复按钮并说明原因，
+            # 否则按钮会永久停在禁用态
+            self.check_btn.setEnabled(True)
+            self.status.setText("有其它操作正在进行，请稍后再试")
+            self.status.setStyleSheet(f"color: {WARNING};")
 
     def _open_dialog(self, result) -> None:
         info = result.info
