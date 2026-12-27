@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build & Publish Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt pyinstaller
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Sync version from tag
+        shell: python
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          import os, re
+          v = os.environ["TAG"].lstrip("v")
+          parts = v.split(".")
+          while len(parts) < 4:
+              parts.append("0")
+          quad = "(" + ", ".join(parts) + ")"
+          p = "version_info.txt"
+          s = open(p, encoding="utf-8").read()
+          s = re.sub(r"filevers=\([\d, ]+\)", f"filevers={quad}", s)
+          s = re.sub(r"prodvers=\([\d, ]+\)", f"prodvers={quad}", s)
+          s = re.sub(r"FileVersion', '[\d.]+'", f"FileVersion', '{v}.0'", s)
+          s = re.sub(r"ProductVersion', '[\d.]+'", f"ProductVersion', '{v}.0'", s)
+          open(p, "w", encoding="utf-8").write(s)
+          print(s)
+
+      - name: Build EXE
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed
+          --name cftunfun --icon assets/cftunfun.ico
+          --version-file version_info.txt
+          --collect-all qfluentwidgets main.py
+
+      - name: Generate checksum
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash dist/cftunfun.exe -Algorithm SHA256).Hash
+          "$h  cftunfun.exe" | Out-File -Encoding ascii dist/cftunfun.exe.sha256
+          Get-Content dist/cftunfun.exe.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/cftunfun.exe
+            dist/cftunfun.exe.sha256
+          generate_release_notes: true
+          draft: false
+          prerelease: false

@@ -1,0 +1,298 @@
+"""底部常驻状态条 + 运行日志区（FR-01、FR-23，≤3000 行）。
+
+增强：级别筛选、关键字搜索、日志导出、能力探测详情。
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime
+
+from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtGui import QFont, QTextCursor
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QPlainTextEdit, QSizePolicy, QVBoxLayout, QWidget
+from qfluentwidgets import (
+    BodyLabel,
+    CaptionLabel,
+    ComboBox,
+    FluentIcon,
+    PrimaryPushButton,
+    PushButton,
+    SearchLineEdit,
+    ToolButton,
+    setFont,
+)
+
+from ..core.log_bus import MAX_LOG_LINES
+from ..core.models import LogEntry, LogLevel
+from ..core.secret_masker import masker
+from ..services.context import AppContext
+from .common import ACCENT, DANGER, SUCCESS, LogHighlighter, StatusPill, notify_error, notify_success, notify_info
+
+_LEVEL_LABELS = ["全部级别", "信息", "成功", "警告", "错误", "命令"]
+_LEVEL_MAP = {
+    "信息": LogLevel.INFO,
+    "成功": LogLevel.OK,
+    "警告": LogLevel.WARN,
+    "错误": LogLevel.ERROR,
+    "命令": LogLevel.CMD,
+}
+_PREFIX = {
+    LogLevel.OK: "[OK] ",
+    LogLevel.WARN: "[WARN] ",
+    LogLevel.ERROR: "[ERROR] ",
+    LogLevel.CMD: "[CMD] ",
+    LogLevel.INFO: "",
+}
+
+
+class _LogBridge(QObject):
+    entry = Signal(object)
+
+
+class BottomPanel(QWidget):
+    def __init__(self, ctx: AppContext, controller, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.controller = controller
+        self._pending: deque[LogEntry] = deque(maxlen=MAX_LOG_LINES)
+        self._entries: deque[LogEntry] = deque(maxlen=MAX_LOG_LINES)
+        self._level_filter: LogLevel | None = None
+        self._keyword: str = ""
+        self._bridge = _LogBridge(self)
+        self._bridge.entry.connect(self._on_entry)
+        self._unsubscribe = ctx.log_bus.subscribe(lambda e: self._bridge.entry.emit(e))
+
+        self.setObjectName("bottomPanel")
+        self.setStyleSheet("BottomPanel { border-top: 1px solid rgba(255,255,255,0.08); background: rgba(0,0,0,0.14); }")
+        self.setMinimumHeight(196)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 10, 20, 14)
+        layout.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        self.status_pill = StatusPill("检测中…", ACCENT, self)
+        top.addWidget(self.status_pill)
+        self.path_label = CaptionLabel("", self)
+        top.addWidget(self.path_label, 1)
+        top.addStretch(1)
+
+        self.redetect_btn = PushButton(FluentIcon.SYNC, "重新检测", self)
+        self.redetect_btn.setFixedHeight(32)
+        self.install_btn = PrimaryPushButton(FluentIcon.DOWNLOAD, "一键安装", self)
+        self.install_btn.setFixedHeight(32)
+        self.caps_btn = ToolButton(FluentIcon.DEVELOPER_TOOLS, self)
+        self.caps_btn.setFixedSize(32, 32)
+        self.caps_btn.setToolTip("查看 cloudflared 参数能力探测详情")
+        self.clear_btn = ToolButton(FluentIcon.BROOM, self)
+        self.clear_btn.setFixedSize(32, 32)
+        self.clear_btn.setToolTip("清空运行日志")
+        self.export_btn = ToolButton(FluentIcon.SAVE_COPY, self)
+        self.export_btn.setFixedSize(32, 32)
+        self.export_btn.setToolTip("导出运行日志（已脱敏）")
+        self.about_btn = ToolButton(FluentIcon.INFO, self)
+        self.about_btn.setFixedSize(32, 32)
+        self.about_btn.setToolTip("关于与设置 · 版权信息")
+        for button in (self.redetect_btn, self.install_btn, self.caps_btn, self.clear_btn, self.export_btn, self.about_btn):
+            top.addWidget(button)
+        layout.addLayout(top)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        title = BodyLabel("运行日志", self)
+        setFont(title, 13, QFont.Weight.DemiBold)
+        self.count_label = CaptionLabel("0 / 3000 行", self)
+        bar.addWidget(title)
+        bar.addWidget(self.count_label)
+        bar.addSpacing(12)
+        self.level_combo = ComboBox(self)
+        self.level_combo.addItems(_LEVEL_LABELS)
+        self.level_combo.setFixedWidth(150)
+        self.level_combo.setToolTip("按级别筛选日志")
+        bar.addWidget(self.level_combo)
+        self.search_edit = SearchLineEdit(self)
+        self.search_edit.setPlaceholderText("搜索日志关键字")
+        self.search_edit.setFixedWidth(220)
+        self.search_edit.setFixedHeight(32)
+        bar.addWidget(self.search_edit)
+        bar.addStretch(1)
+        layout.addLayout(bar)
+
+        self.log_view = QPlainTextEdit(self)
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(MAX_LOG_LINES)
+        self.log_view.setObjectName("logView")
+        self.log_view.setStyleSheet(
+            "QPlainTextEdit { background: rgba(0,0,0,0.28); border: 1px solid rgba(255,255,255,0.08);"
+            " border-radius: 8px; padding: 8px 10px; font-family: 'Cascadia Code', 'Consolas', monospace;"
+            " font-size: 12px; color: rgba(255,255,255,0.88); }"
+        )
+        self.highlighter = LogHighlighter(self.log_view.document())
+        self.log_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        layout.addWidget(self.log_view)
+
+        self._flush_timer = QTimer(self)
+        self._flush_timer.setInterval(60)
+        self._flush_timer.timeout.connect(self._flush)
+        self._flush_timer.start()
+
+        self.redetect_btn.clicked.connect(self._on_detect)
+        self.install_btn.clicked.connect(self._on_install)
+        self.clear_btn.clicked.connect(self._clear_log)
+        self.export_btn.clicked.connect(self._export_log)
+        self.caps_btn.clicked.connect(self._show_capabilities)
+        self.level_combo.currentTextChanged.connect(self._on_level_changed)
+        self.search_edit.textChanged.connect(self._on_keyword_changed)
+        controller.stateChanged.connect(self._on_state)
+        for entry in ctx.log_bus.snapshot():
+            self._entries.append(entry)
+        self._render_all()
+
+    # ---------- 日志缓冲、筛选与渲染 ----------
+    def _visible(self, entry: LogEntry) -> bool:
+        if self._level_filter is not None and entry.level != self._level_filter:
+            return False
+        if self._keyword and self._keyword.lower() not in entry.text.lower():
+            return False
+        return True
+
+    @staticmethod
+    def _line(entry: LogEntry) -> str:
+        return _PREFIX.get(entry.level, "") + entry.text + "\n"
+
+    def _on_entry(self, entry: LogEntry) -> None:
+        self._pending.append(entry)
+
+    def _flush(self) -> None:
+        if self._pending:
+            scrollbar = self.log_view.verticalScrollBar()
+            follow = scrollbar.value() >= scrollbar.maximum() - 40
+            chunks = []
+            while self._pending:
+                entry = self._pending.popleft()
+                self._entries.append(entry)
+                if self._visible(entry):
+                    chunks.append(self._line(entry))
+            if chunks:
+                cursor = self.log_view.textCursor()
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+                cursor.insertText("".join(chunks))
+                if follow:
+                    scrollbar.setValue(scrollbar.maximum())
+        self.count_label.setText(f"{min(self.log_view.document().blockCount(), MAX_LOG_LINES)} / {MAX_LOG_LINES} 行")
+
+    def _render_all(self) -> None:
+        text = "".join(self._line(entry) for entry in self._entries if self._visible(entry))
+        self.log_view.setPlainText(text)
+        self.log_view.verticalScrollBar().setValue(self.log_view.verticalScrollBar().maximum())
+        self.count_label.setText(f"{min(self.log_view.document().blockCount(), MAX_LOG_LINES)} / {MAX_LOG_LINES} 行")
+
+    def _on_level_changed(self, text: str) -> None:
+        self._level_filter = _LEVEL_MAP.get(text)
+        self._render_all()
+
+    def _on_keyword_changed(self, text: str) -> None:
+        self._keyword = text.strip()
+        self._render_all()
+
+    def _clear_log(self) -> None:
+        self._entries.clear()
+        self._pending.clear()
+        self.log_view.clear()
+        self.count_label.setText("0 / 3000 行")
+        self.ctx.log_bus.clear()
+        notify_info(self, "日志已清空", "筛选与搜索条件仍保留")
+
+    def _export_log(self) -> None:
+        if not self._entries:
+            notify_info(self, "暂无日志", "当前没有可导出的运行日志")
+            return
+        default = f"cftunfun-log-{datetime.now():%Y%m%d-%H%M%S}.txt"
+        path, _ = QFileDialog.getSaveFileName(self, "导出运行日志", default, "文本文件 (*.txt)")
+        if not path:
+            return
+        try:
+            lines = [
+                f"# cftunfun 运行日志导出 · {datetime.now():%Y-%m-%d %H:%M:%S}",
+                "# 导出内容已经过统一脱敏（Token / 凭据内容不出现）",
+                f"# 共 {len(self._entries)} 条记录（上限 3000 行）",
+                "",
+            ]
+            lines.extend(masker.mask(self._line(entry)).rstrip("\n") for entry in self._entries)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+            notify_success(self, "日志已导出", path)
+        except OSError as exc:
+            notify_error(self, "导出失败", str(exc))
+
+    def _show_capabilities(self) -> None:
+        status = self.ctx.binary_status
+        caps = status.capabilities
+        if not status.found:
+            notify_info(self, "能力探测详情", "尚未检测到 cloudflared，先执行「重新检测」或「一键安装」")
+            return
+        text = (
+            f"cloudflared 版本：{status.version or '未知'}\n"
+            f"二进制路径：{status.path}\n\n"
+            f"--http-host-header：{'支持' if caps.http_host_header else '未检测到'}\n"
+            f"--edge-ip-version：{'支持' if caps.edge_ip_version else '未检测到'}\n"
+            f"--protocol：{'支持' if caps.protocol else '未检测到'}\n\n"
+            f"探测状态：{'已完成' if caps.probed else '失败'}"
+            + (f"（{caps.error}）" if caps.error else "")
+        )
+        self.ctx.log_bus.info("能力探测详情：" + text.replace("\n", " | "))
+        from qfluentwidgets import MessageBox
+
+        box = MessageBox("cloudflared 能力探测详情", text, self)
+        box.yesButton.setText("确定")
+        box.cancelButton.hide()
+        box.exec()
+
+    # ---------- 状态与命令 ----------
+    def refresh_status(self) -> None:
+        status = self.ctx.binary_status
+        if status.found:
+            self.status_pill.set_status(status.label, SUCCESS)
+            self.path_label.setText(status.path + (f" · {status.error}" if status.error else ""))
+        else:
+            self.status_pill.set_status("未检测到 cloudflared", DANGER)
+            self.path_label.setText("可点击右侧「一键安装」自动安装 cloudflared")
+
+    def _on_state(self, state) -> None:
+        busy = state.value != "idle"
+        detecting = state.value == "detecting"
+        installing = state.value == "installing"
+        self.redetect_btn.setEnabled(not busy)
+        self.install_btn.setEnabled(not busy)
+        self.redetect_btn.setText("检测中…" if detecting else "重新检测")
+        self.install_btn.setText("安装中…" if installing else "一键安装")
+
+    def _on_detect(self) -> None:
+        from ..core.models import OpState
+
+        self.controller.run(
+            OpState.DETECTING,
+            lambda cancel: self.ctx.services.installer.detect(cancel),
+            on_success=lambda _: (self.refresh_status(), notify_success(self, "检测完成", self.ctx.binary_status.label)),
+            on_error=lambda msg: (self.refresh_status(), notify_error(self, "重新检测失败", msg)),
+        )
+
+    def _on_install(self) -> None:
+        from ..core.models import OpState
+
+        def work(cancel):
+            self.ctx.log_bus.info("开始安装 cloudflared ...")
+            return self.ctx.services.installer.install(cancel)
+
+        self.controller.run(
+            OpState.INSTALLING,
+            work,
+            on_success=lambda _: (self.refresh_status(), notify_success(self, "安装完成", self.ctx.binary_status.label)),
+            on_error=lambda msg: (self.refresh_status(), notify_error(self, "一键安装失败", msg)),
+        )
+
+    def closeEvent(self, event) -> None:
+        if hasattr(self, "_unsubscribe"):
+            self._unsubscribe()
+        super().closeEvent(event)

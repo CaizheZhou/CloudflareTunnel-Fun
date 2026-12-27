@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="cftunfun.ico">cftunfun.ico</file>
+    <file alias="cftunfun_256.png">cftunfun_256.png</file>
+  </qresource>
+</RCC>

@@ -1,0 +1,52 @@
+Copyright (c) 2026 ZCZ.Fine. All rights reserved.
+
+CftunFun — Cloudflare Tunnel 桌面工具
+
+本软件及其源代码的著作权归 ZCZ.Fine 所有。
+
+在未取得著作权人事先书面许可的情况下，任何人不得：
+  1. 分发、发布、公开展示或以任何方式向第三方提供本软件（或其衍生作品）的
+     源代码或二进制形式；
+  2. 修改本软件并对外分发修改后的版本；
+  3. 将本软件用于商业目的。
+
+允许的操作仅限于：
+  - 为个人学习、研究或评估目的阅读本仓库公开的源代码；
+  - 从本仓库的 Releases 页面下载并使用官方构建的二进制文件。
+
+本软件按「现状」提供，不附带任何明示或暗示的担保，包括但不限于对适销性、
+特定用途适用性及不侵权的担保。在任何情况下，著作权人均不对因使用本软件
+而产生的任何索赔、损害或其他责任负责。
+
+如需获得上述以外的授权（包括但不限于商业使用、二次分发或衍生开发），
+请与著作权人联系取得书面许可。
+
+---------------------------------------------------------------------------
+Copyright (c) 2026 ZCZ.Fine. All rights reserved.
+
+CftunFun — Cloudflare Tunnel desktop tool.
+
+The copyright in this software and its source code is owned by ZCZ.Fine.
+
+Without prior written permission from the copyright holder, no person may:
+  1. distribute, publish, publicly display, or otherwise make available this
+     software (or derivative works) in source or binary form to any third party;
+  2. modify this software and distribute the modified version;
+  3. use this software for commercial purposes.
+
+Permitted uses are limited to:
+  - reading the publicly available source code for personal study, research,
+    or evaluation purposes;
+  - downloading and using the official binaries published on this repository's
+    Releases page.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
+
+For any authorization beyond the above (including commercial use, redistribution,
+or derivative development), please contact the copyright holder for a written
+license.

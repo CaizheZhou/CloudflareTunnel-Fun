@@ -1,0 +1,186 @@
+"""主窗口：Win11 Fluent 导航 + 4 功能页 + 常驻底部状态/日志区。"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QRect, QTimer, Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QFrame, QScrollArea, QSystemTrayIcon, QVBoxLayout, QWidget
+from qfluentwidgets import FluentIcon, FluentWindow, MessageBox, Theme, setTheme, setThemeColor
+
+from ..core.models import OpState
+from ..services.context import AppContext
+from .about import app_icon
+from .about_tab import AboutTab
+from .common import ACCENT, notify_error
+from .log_panel import BottomPanel
+from .signals import AppSignals
+from .tabs.account_tab import AccountTab
+from .tabs.named_tunnel_tab import NamedTunnelTab
+from .tabs.quick_tunnel_tab import QuickTunnelTab
+from .tabs.tunnel_manager_tab import TunnelManagerTab
+from .task_runner import OperationController
+from .tray import TrayManager
+
+
+class MainWindow(FluentWindow):
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.signals = AppSignals(self)
+        self.controller = OperationController(ctx, self)
+        self._force_exit = False
+
+        setTheme(Theme.DARK)
+        setThemeColor(ACCENT)
+        self.setWindowIcon(app_icon())
+        self.setMicaEffectEnabled(True)
+        self.setWindowTitle("CftunFun · Cloudflare Tunnel 桌面工具")
+        self._apply_screen_fit()
+        self.navigationInterface.setExpandWidth(220)
+        self.navigationInterface.setMinimumExpandWidth(220)
+
+        self.quick_tab = QuickTunnelTab(ctx, self.controller, self.signals, self)
+        self.named_tab = NamedTunnelTab(ctx, self.controller, self.signals, self)
+        self.account_tab = AccountTab(ctx, self.controller, self.signals, self)
+        self.manager_tab = TunnelManagerTab(ctx, self.controller, self.signals, self)
+        self.about_tab = AboutTab(ctx, self.controller, self.signals, self)
+
+        for tab in (self.quick_tab, self.named_tab, self.account_tab, self.manager_tab, self.about_tab):
+            self._wrap_scrollable(tab)
+
+        self.addSubInterface(self.quick_tab, FluentIcon.CLOUD, "快速隧道")
+        self.addSubInterface(self.named_tab, FluentIcon.LINK, "命名隧道与域名绑定")
+        self.addSubInterface(self.account_tab, FluentIcon.CERTIFICATE, "账号与凭据")
+        self.addSubInterface(self.manager_tab, FluentIcon.FOLDER, "隧道管理")
+        self.addSubInterface(self.about_tab, FluentIcon.INFO, "关于与设置")
+        self.navigationInterface.expand(useAni=False)
+
+        self.bottom_panel = BottomPanel(ctx, self.controller, self)
+        self.bottom_panel.about_btn.clicked.connect(lambda: self.switchTo(self.about_tab))
+        central = QWidget(self)
+        central.setObjectName("centralContainer")
+        vbox = QVBoxLayout(central)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        vbox.setSpacing(0)
+        self.widgetLayout.removeWidget(self.stackedWidget)
+        vbox.addWidget(self.stackedWidget, 1)
+        vbox.addWidget(self.bottom_panel)
+        self.widgetLayout.addWidget(central)
+
+        # 系统托盘
+        self.tray = TrayManager(self, self)
+        self.tray.show_requested.connect(lambda: self.bottom_panel.refresh_status())
+        self.tray.quit_requested.connect(self._quit_from_tray)
+        self.tray.start()
+        self.signals.tray_hint.connect(
+            lambda title, content: self.tray.notify(title, content, QSystemTrayIcon.MessageIcon.Information)
+        )
+
+        QTimer.singleShot(0, self._startup_detect)
+
+    def _apply_screen_fit(self) -> None:
+        """按当前屏幕可用区域与 DPI 缩放自适应窗口尺寸并居中，避免高分屏下被裁切。"""
+        screen = QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen else QRect(0, 0, 1280, 900)
+        margin = 40
+        max_w = max(640, avail.width() - margin)
+        max_h = max(480, avail.height() - margin)
+        self.setMinimumSize(min(1020, max_w), min(700, max_h))
+        width = min(1280, max(1020, int(avail.width() * 0.78)), max_w)
+        height = min(900, max(700, int(avail.height() * 0.84)), max_h)
+        self.resize(width, height)
+        self.move(
+            avail.x() + max(0, (avail.width() - width) // 2),
+            avail.y() + max(0, (avail.height() - height) // 2),
+        )
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # 多显示器 / 缩放比例变化后，若窗口越界则收回到可用区域内
+        screen = QGuiApplication.screenAt(self.geometry().center()) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        geo = self.geometry()
+        if geo.right() > avail.right() or geo.bottom() > avail.bottom() or geo.left() < avail.left() or geo.top() < avail.top():
+            width = min(geo.width(), avail.width() - 20)
+            height = min(geo.height(), avail.height() - 20)
+            self.setMinimumSize(min(1020, avail.width() - 40), min(700, avail.height() - 40))
+            self.resize(width, height)
+            self.move(
+                avail.x() + max(0, (avail.width() - width) // 2),
+                avail.y() + max(0, (avail.height() - height) // 2),
+            )
+
+    @staticmethod
+    def _wrap_scrollable(tab: QWidget) -> None:
+        """把标签页内容放入滚动区，避免小窗口下卡片被垂直压缩。"""
+        content_layout = tab.layout()
+        if content_layout is None:
+            return
+        content = QWidget(tab)
+        content.setObjectName("scrollContent")
+        content.setStyleSheet("background: transparent;")
+        content.setLayout(content_layout)
+        scroll = QScrollArea(tab)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        scroll.setWidget(content)
+        wrapper = QVBoxLayout(tab)
+        wrapper.setContentsMargins(0, 0, 0, 0)
+        wrapper.addWidget(scroll)
+
+    def _startup_detect(self) -> None:
+        def work(cancel):
+            self.ctx.log_bus.info("启动检测 cloudflared 与参数能力 ...")
+            return self.ctx.services.installer.detect(cancel)
+
+        self.controller.run(
+            OpState.DETECTING,
+            work,
+            on_success=lambda _: self.bottom_panel.refresh_status(),
+            on_error=lambda msg: (self.bottom_panel.refresh_status(), notify_error(self, "启动检测异常", msg)),
+        )
+
+    def closeEvent(self, event) -> None:
+        running = self.controller.is_busy() or self.ctx.quick_process is not None or self.ctx.named_process is not None
+        if (
+            not self._force_exit
+            and self.ctx.settings.get("close_to_tray")
+            and self.tray.tray.isVisible()
+        ):
+            # 最小化到托盘：隧道与后台任务继续运行
+            event.ignore()
+            self.hide()
+            self.tray.notify(
+                "CftunFun 已最小化到托盘",
+                "隧道仍在后台运行；双击托盘图标或右键「显示主窗口」可唤起，托盘菜单「退出 CftunFun」才真正退出。",
+            )
+            return
+        if not self._force_exit and running:
+            box = MessageBox(
+                "退出 CftunFun",
+                "当前有后台任务或由本程序启动的隧道正在运行。\n关闭窗口将终止这些隧道与任务（系统服务承载的命名隧道不受影响）。",
+                self,
+            )
+            box.yesButton.setText("退出并终止")
+            box.cancelButton.setText("取消")
+            if not box.exec():
+                event.ignore()
+                return
+        if running:
+            self.ctx.log_bus.info("正在退出 CftunFun，清理本程序启动的隧道与后台任务 ...")
+        self.ctx.shutdown()
+        self.controller.shutdown()
+        self.tray.stop()
+        event.accept()
+
+    def _quit_from_tray(self) -> None:
+        """托盘菜单退出：跳过最小化分支，走完整清理后退出应用。"""
+        self._force_exit = True
+        self.close()
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.quit()

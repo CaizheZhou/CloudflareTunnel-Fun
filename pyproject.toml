@@ -1,0 +1,13 @@
+[tool.ruff]
+line-length = 200
+target-version = "py312"
+
+# 只启用能发现真实缺陷的规则：
+# F = pyflakes（未定义名、未用 import、重复定义等）
+# E9 = 语法/运行时错误
+# 纯风格项（import 排序 I、行长 E501 等）不纳入 CI 门禁。
+[tool.ruff.lint]
+select = ["F", "E9"]
+
+[tool.ruff.lint.per-file-ignores]
+"cftunfun/resources_rc.py" = ["F", "E9"]
