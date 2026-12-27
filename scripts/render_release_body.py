@@ -115,6 +115,39 @@ def load_manifest(path: Path) -> dict | None:
         return None
 
 
+def fetch_release_assets(tag: str) -> dict[str, dict]:
+    """从 GitHub API 取该 tag 的真实资产列表（名称 → size/sha256）。
+
+    用于回填旧版本的 SHA256 与文件大小，避免正文出现「—」或列出不存在的文件。
+    失败返回空字典（正文降级但不报错）。
+    """
+    import urllib.error
+    import urllib.request
+
+    url = f"https://api.github.com/repos/{REPO}/releases/tags/{tag}"
+    data = None
+    for target in (url, "https://gh-proxy.com/" + url):
+        request = urllib.request.Request(target, headers={"Accept": "application/vnd.github+json"})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            break
+        except (urllib.error.URLError, ValueError, OSError):
+            continue
+    if not isinstance(data, dict):
+        return {}
+    assets: dict[str, dict] = {}
+    for item in data.get("assets", []):
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        digest = str(item.get("digest", "") or "")
+        assets[item["name"]] = {
+            "size": item.get("size", 0),
+            "sha256": digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else "",
+        }
+    return assets
+
+
 def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None) -> str:
     version = tag.lstrip("v")
     since = previous_tag(tag, cwd=cwd)
@@ -122,9 +155,22 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
     buckets = classify(commits)
     manifest = load_manifest(manifest_path) if manifest_path else None
 
+    # 资产信息：优先 latest.json（本地 CI 场景），缺失则查 API（回填旧版本）
     exe = (manifest or {}).get("assets", {}).get("cftunfun.exe", {})
     sha256 = str(exe.get("sha256", ""))
     size = exe.get("size", 0)
+    published_assets: set[str] = set((manifest or {}).get("assets", {}).keys())
+    if not sha256 or not size or not published_assets:
+        live = fetch_release_assets(tag)
+        if live:
+            published_assets = set(live.keys())
+            if not sha256:
+                sha256 = str(live.get("cftunfun.exe", {}).get("sha256", ""))
+            if not size:
+                size = live.get("cftunfun.exe", {}).get("size", 0)
+    if not published_assets:
+        # 拿不到真实列表时，保守列出前两个（v1.3.0 起必有）
+        published_assets = {"cftunfun.exe", "cftunfun.exe.sha256"}
     size_mb = f"{size / 1048576:.1f} MB" if isinstance(size, int) and size else "—"
 
     dl = f"https://github.com/{REPO}/releases/download/{tag}"
@@ -150,16 +196,20 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
     ]
 
     # ---- 下载区（最重要的信息放最前）----
-    lines += [
+    rows = [
         "## 📦 下载",
         "",
         "| 文件 | 说明 |",
         "| --- | --- |",
         f'| **[cftunfun.exe]({dl}/cftunfun.exe)** | Windows 单文件版，双击即用（{size_mb}） |',
-        f'| [cftunfun.exe.sha256]({dl}/cftunfun.exe.sha256) | 校验文件 |',
-        f'| [latest.json]({dl}/latest.json) | 版本清单（自动更新使用） |',
-        "",
     ]
+    # 只列出该版本真实发布的附件，避免给出 404 链接
+    if "cftunfun.exe.sha256" in published_assets:
+        rows.append(f'| [cftunfun.exe.sha256]({dl}/cftunfun.exe.sha256) | 校验文件 |')
+    if "latest.json" in published_assets:
+        rows.append(f'| [latest.json]({dl}/latest.json) | 版本清单（自动更新使用） |')
+    rows.append("")
+    lines += rows
 
     if sha256:
         lines += [
