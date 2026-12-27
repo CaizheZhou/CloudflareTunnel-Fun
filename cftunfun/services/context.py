@@ -11,6 +11,7 @@ from ..core.models import BinaryStatus, OpState
 from ..core.platform_paths import PlatformPaths
 from ..infra.cloudflare_api import CloudflareApi
 from ..infra.cloudflared_cli import CloudflaredCli
+from ..infra.log_file import FileLogSink
 from ..infra.process_runner import ManagedProcess, ProcessRunner
 
 
@@ -20,6 +21,15 @@ class AppContext:
         self.log_bus = LogBus()
         self.config = ConfigStore(self.paths)
         self.settings = AppSettings(self.paths.config_path.parent / "settings.json")
+        # 日志落盘：越早挂上越好，否则启动阶段的日志（检测 cloudflared、
+        # 更新通道探测）会漏掉——那些恰好是最常被报上来的部分。
+        self.log_sink = FileLogSink(
+            self.paths.log_dir,
+            retention_days=int(self.settings.get("log_retention_days")),
+        )
+        if bool(self.settings.get("log_to_file")):
+            self.log_sink.set_enabled(True)
+        self.log_bus.subscribe(self.log_sink.write)
         self.runner = ProcessRunner(self.log_bus)
         self.cli = CloudflaredCli(self.runner, self.paths, self.log_bus)
         self.api = CloudflareApi(self.log_bus)
@@ -44,6 +54,12 @@ class AppContext:
             raise RuntimeError("未检测到 cloudflared，请先点击底部「一键安装」")
         return self.binary_status.path
 
+    def __enter__(self) -> "AppContext":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.shutdown()
+
     def set_state(self, state: OpState) -> None:
         self.op_state = state
 
@@ -67,3 +83,8 @@ class AppContext:
         except Exception:
             pass
         self.set_state(OpState.IDLE)
+        # 最后关闭日志文件句柄：放在 set_state 之后，让收尾日志也写进去
+        try:
+            self.log_sink.stop()
+        except Exception:
+            pass

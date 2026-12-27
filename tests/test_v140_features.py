@@ -259,6 +259,7 @@ class TestDetectDoesNotBlockGlobalLock(unittest.TestCase):
             self.assertFalse(
                 called["latest"], "detect() 默认不应查询最新版本（会长时间占用全局锁）"
             )
+            ctx.shutdown()  # 释放日志文件句柄，否则临时目录删不掉
 
     def test_check_latest_is_separate(self):
         from unittest import mock
@@ -276,6 +277,7 @@ class TestDetectDoesNotBlockGlobalLock(unittest.TestCase):
                 service.check_latest()
             self.assertEqual(ctx.binary_status.latest_version, "2026.12.2")
             self.assertTrue(ctx.binary_status.update_available)
+            ctx.shutdown()  # 释放日志文件句柄，否则临时目录删不掉
 
 
 class TestControllerRejectionRecoversButtons(unittest.TestCase):
@@ -303,6 +305,7 @@ class TestControllerRejectionRecoversButtons(unittest.TestCase):
 
             self.assertFalse(started)
             self.assertEqual(received, [OpState.REFRESHING])
+            ctx.shutdown()  # 释放日志文件句柄，否则临时目录删不掉
 
     def test_rejection_also_resyncs_state(self):
 
@@ -325,6 +328,7 @@ class TestControllerRejectionRecoversButtons(unittest.TestCase):
 
             # 必须补发一次当前状态，让订阅 stateChanged 的页面重算按钮可用性
             self.assertTrue(states, "被拒绝时也应发出 stateChanged 以恢复界面")
+            ctx.shutdown()  # 释放日志文件句柄，否则临时目录删不掉
 
 
 if __name__ == "__main__":

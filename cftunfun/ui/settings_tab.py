@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     CaptionLabel,
@@ -170,6 +172,67 @@ class SettingsTab(QWidget):
         update_card.body.addLayout(auto_update_row)
         outer.addWidget(update_card)
 
+        # ---- 运行日志 ----
+        log_card = SectionCard(
+            "运行日志",
+            "日志按天保存为单独文件，过期后按天压成 .gz；只保留最近若干天，自动清理更早的",
+            self,
+            FluentIcon.HISTORY,
+        )
+        log_switch_row = QHBoxLayout()
+        log_switch_col = QVBoxLayout()
+        log_switch_col.setSpacing(2)
+        log_switch_col.addWidget(StrongBodyLabel("记录运行日志到本地文件", log_card.card))
+        log_desc = CaptionLabel(
+            "写入 " + str(self.ctx.paths.log_dir) + "；内容与底部日志一致，已脱敏，不含 Token 或凭据",
+            log_card.card,
+        )
+        log_desc.setWordWrap(True)
+        log_switch_col.addWidget(log_desc)
+        log_switch_row.addLayout(log_switch_col, 1)
+        self.log_switch = SwitchButton(log_card.card)
+        self.log_switch.setOnText("开")
+        self.log_switch.setOffText("关")
+        log_switch_row.addWidget(self.log_switch)
+        log_card.body.addLayout(log_switch_row)
+
+        retention_row = QHBoxLayout()
+        retention_col = QVBoxLayout()
+        retention_col.setSpacing(2)
+        retention_col.addWidget(StrongBodyLabel("保留天数", log_card.card))
+        ret_desc = CaptionLabel("1–30 天，默认 3 天；超出范围的文件在整理时删除", log_card.card)
+        ret_desc.setWordWrap(True)
+        retention_col.addWidget(ret_desc)
+        retention_row.addLayout(retention_col, 1)
+        self.retention_edit = LineEdit(log_card.card)
+        self.retention_edit.setFixedWidth(80)
+        self.retention_edit.setPlaceholderText("3")
+        retention_row.addWidget(self.retention_edit)
+        self.save_retention_btn = PushButton("保存", log_card.card)
+        self.save_retention_btn.setFixedHeight(32)
+        self.save_retention_btn.clicked.connect(self._save_retention)
+        retention_row.addWidget(self.save_retention_btn)
+        log_card.body.addLayout(retention_row)
+
+        self.log_summary = CaptionLabel("", log_card.card)
+        self.log_summary.setWordWrap(True)
+        log_card.body.addWidget(self.log_summary)
+
+        log_actions = QHBoxLayout()
+        log_actions.setSpacing(10)
+        self.open_logs_btn = PushButton(FluentIcon.FOLDER, "打开日志目录", log_card.card)
+        self.open_logs_btn.setFixedHeight(32)
+        self.open_logs_btn.clicked.connect(self._open_logs_dir)
+        log_actions.addWidget(self.open_logs_btn)
+        self.archive_btn = PushButton(FluentIcon.SAVE_COPY, "立即归档今天", log_card.card)
+        self.archive_btn.setFixedHeight(32)
+        self.archive_btn.setToolTip("把今天的日志压成 .gz（之后继续记录会重新新建当日文件）")
+        self.archive_btn.clicked.connect(self._archive_today)
+        log_actions.addWidget(self.archive_btn)
+        log_actions.addStretch(1)
+        log_card.body.addLayout(log_actions)
+        outer.addWidget(log_card)
+
         # ---- 配置目录 ----
         path_card = SectionCard("配置文件位置", "本程序的本地配置存放目录", self, FluentIcon.FOLDER)
         path_row = QHBoxLayout()
@@ -195,9 +258,13 @@ class SettingsTab(QWidget):
             bool(self.ctx.settings.get("autostart_minimize_to_tray"))
         )
         self._sync_autostart_ui()
+        self.log_switch.setChecked(bool(self.ctx.settings.get("log_to_file")))
+        self.retention_edit.setText(str(self.ctx.settings.get("log_retention_days")))
         self._loading = False
+        self._sync_log_summary()
 
         self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
+        self.log_switch.checkedChanged.connect(self._on_log_switch_changed)
         self.tray_switch.checkedChanged.connect(self._on_tray_changed)
         self.auto_switch.checkedChanged.connect(self._on_autostart_changed)
         self.autostart_minimize_switch.checkedChanged.connect(self._on_autostart_minimize_changed)
@@ -317,6 +384,81 @@ class SettingsTab(QWidget):
             return
         notify_success(self, "已保存", f"默认端口改为 {port}")
         self.ctx.log_bus.info(f"默认端口已更新为 {port}")
+
+    # ---------- 运行日志 ----------
+    def _sync_log_summary(self) -> None:
+        sink = self.ctx.log_sink
+        files = sink.files()
+        total = sink.total_bytes()
+        size = f"{total / 1024:.1f} KB" if total < 1048576 else f"{total / 1048576:.1f} MB"
+        if not files:
+            self.log_summary.setText("日志目录为空，还没有生成日志文件")
+        else:
+            newest = files[-1]
+            self.log_summary.setText(
+                "共 {} 个日志文件（{}）；最近一次写入 {}".format(len(files), size, newest.name)
+            )
+        if sink.last_error:
+            self.log_summary.setText(
+                self.log_summary.text() + "；写入失败：" + sink.last_error
+            )
+
+    def _on_log_switch_changed(self, checked: bool) -> None:
+        if self._loading:
+            return
+        try:
+            self.ctx.settings.set("log_to_file", bool(checked))
+        except OSError as exc:
+            notify_error(self, "保存设置失败", str(exc))
+            return
+        self.ctx.log_sink.set_enabled(bool(checked))
+        self._sync_log_summary()
+        if checked:
+            notify_success(self, "已开始记录日志", str(self.ctx.paths.log_dir))
+        else:
+            notify_info(self, "已停止记录日志", "已有日志文件保留在本地，不会删除")
+
+    def _save_retention(self) -> None:
+        try:
+            days = int(self.retention_edit.text().strip())
+        except (TypeError, ValueError):
+            notify_error(self, "保留天数非法", "请填写 1–30 之间的整数")
+            return
+        if not 1 <= days <= 30:
+            notify_error(self, "保留天数非法", "请填写 1–30 之间的整数")
+            return
+        try:
+            self.ctx.settings.set("log_retention_days", days)
+        except OSError as exc:
+            notify_error(self, "保存设置失败", str(exc))
+            return
+        self.ctx.log_sink.retention_days = days
+        # prune() 会删除超期文件并把结果记到 last_pruned
+        self.ctx.log_sink.prune()
+        removed = self.ctx.log_sink.last_pruned
+        self._sync_log_summary()
+        notify_success(
+            self,
+            "已保存",
+            f"保留 {days} 天" + (f"，已清理 {len(removed)} 个过期文件" if removed else ""),
+        )
+
+    def _archive_today(self) -> None:
+        target = self.ctx.log_sink.archive_today()
+        self._sync_log_summary()
+        if target is None:
+            notify_info(self, "没有需要归档的内容", "今天的日志文件为空或尚未生成")
+        else:
+            notify_success(self, "已归档", target.name)
+
+    def _open_logs_dir(self) -> None:
+        path = self.ctx.paths.log_dir
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            notify_error(self, "无法创建日志目录", str(exc))
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def _open_config_dir(self) -> None:
         from PySide6.QtCore import QUrl

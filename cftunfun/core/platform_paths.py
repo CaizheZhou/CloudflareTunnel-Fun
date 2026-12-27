@@ -17,6 +17,7 @@ class PlatformPaths:
         self.cert_path = self.cloudflared_dir / "cert.pem"
         self.cloudflared_config_path = self.cloudflared_dir / "config.yml"
         self.bin_dir = self.cftunfun_dir / "bin"
+        self.log_dir = self.cftunfun_dir / "logs"
         self.executable_name = "cloudflared.exe" if sys.platform == "win32" else "cloudflared"
 
     def ensure_dirs(self) -> None:

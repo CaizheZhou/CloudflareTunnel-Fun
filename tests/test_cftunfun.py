@@ -138,6 +138,7 @@ class TestCliAndDns(unittest.TestCase):
         with self.assertRaises(CapabilityError):
             cli.ensure_capabilities(unprobed)
         cli.ensure_capabilities(BinaryStatus(True, "cloudflared", "2024.1.0", Capabilities(True, True, True, True)))
+        ctx.shutdown()  # 释放日志文件句柄，否则临时目录删不掉
 
     def test_write_config(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,6 +152,7 @@ class TestCliAndDns(unittest.TestCase):
             self.assertIn("- service: http_status:404", content)
             ctx.cli.write_config("00000000-0000-0000-0000-000000000000", "dev.example.com", 9090)
             self.assertTrue(list(paths.cloudflared_dir.glob("config.yml.bak-*")))
+            ctx.shutdown()  # 释放日志文件句柄，否则临时目录删不掉
 
     def test_exact_cname_matches(self):
         uuid = "00000000-0000-0000-0000-000000000000"
@@ -176,6 +178,7 @@ class TestDeleteBranches(unittest.TestCase):
             service = TunnelManagerService(ctx)
             service.delete("external-tunnel")
             self.assertEqual(calls, [("delete", "external-tunnel")])
+            ctx.shutdown()  # 释放日志文件句柄，否则临时目录删不掉
 
     def test_branch_a_exact_order(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -197,6 +200,7 @@ class TestDeleteBranches(unittest.TestCase):
                 ["dns-query", ("dns-delete", "del"), ("tunnel-delete", uuid)],
             )
             self.assertEqual(ctx.config.tunnels(), [])
+            ctx.shutdown()  # 释放日志文件句柄，否则临时目录删不掉
 
     def test_branch_b_non_tool_record_keeps_dns(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -214,6 +218,7 @@ class TestDeleteBranches(unittest.TestCase):
             TunnelManagerService(ctx).delete("prod")
             self.assertEqual(calls, ["dns-query", ("tunnel-delete", uuid)])
             self.assertEqual(ctx.config.tunnels(), [])
+            ctx.shutdown()  # 释放日志文件句柄，否则临时目录删不掉
 
 
 class TestAppSettings(unittest.TestCase):

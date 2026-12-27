@@ -25,6 +25,8 @@ DEFAULTS: dict[str, Any] = {
     "skipped_version": "",  # 用户选择「跳过此版本」时记录
     "theme": "system",  # 主题：system / light / dark
     "autostart_minimize_to_tray": True,  # 开机自启动后是否自动最小化到托盘
+    "log_to_file": True,  # 把运行日志落盘到 ~/.cftunfun/logs
+    "log_retention_days": 3,  # 日志保留天数（更早的按天压缩后删除）
 }
 
 # 字符串型设置的合法取值（超出范围回退默认）
@@ -43,6 +45,8 @@ def _coerce(key: str, value: object) -> Any:
             number = int(value)  # type: ignore[arg-type]
         except (TypeError, ValueError):
             return default
+        if key == "log_retention_days":
+            return number if 1 <= number <= 30 else default
         if key in ("last_port",):
             # 0 表示「未记录」，其余必须落在合法端口范围
             return number if number == 0 or 1 <= number <= 65535 else default
