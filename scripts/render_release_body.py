@@ -126,7 +126,7 @@ def fetch_release_assets(tag: str) -> dict[str, dict]:
 
     url = f"https://api.github.com/repos/{REPO}/releases/tags/{tag}"
     data = None
-    for target in (url, "https://gh-proxy.com/" + url):
+    for target in (url, "https://gh-proxy.com/" + url, "https://v4.gh-proxy.com/" + url):
         request = urllib.request.Request(target, headers={"Accept": "application/vnd.github+json"})
         try:
             with urllib.request.urlopen(request, timeout=20) as response:
@@ -274,8 +274,9 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
     # ---- 国内网络提示 ----
     lines += [
         "> [!TIP]",
-        "> **国内网络**：GitHub 直连可能失败或很慢。程序内置了连通性探测，会自动切换到加速镜像 `gh-proxy.com` 下载更新；",
-        f"> 手动下载时可在链接前加 `https://gh-proxy.com/`，例如 `https://gh-proxy.com/{dl}/cftunfun.exe`。",
+        "> **国内网络**：GitHub 直连可能失败或很慢。程序内置了连通性探测，"
+        "会在 `gh-proxy.com` 与 `v4.gh-proxy.com` 之间自动选延迟最低的镜像下载更新；",
+        f"> 手动下载时可在链接前加任一前缀，例如 `https://gh-proxy.com/{dl}/cftunfun-windows-x64.exe`。",
         "",
     ]
 

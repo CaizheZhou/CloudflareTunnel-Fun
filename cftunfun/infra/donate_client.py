@@ -69,25 +69,30 @@ class DonateService:
         self.cache_dir = Path(cache_dir)
         self.log_bus = log_bus
         self._use_mirror = use_mirror
+        self._route_choice = None
 
     def _log(self, level: str, text: str) -> None:
         if self.log_bus is not None:
             getattr(self.log_bus, level, self.log_bus.info)(text)
 
-    def _mirror_flag(self, cancel: threading.Event | None) -> bool:
-        if self._use_mirror is not None:
-            return self._use_mirror
-        try:
-            from .net_probe import probe_channels
+    def _route(self, cancel: threading.Event | None):
+        """探测并缓存通道选择，避免每次请求都重新探测。"""
+        if self._route_choice is None:
+            try:
+                from .net_probe import probe_channels
 
-            choice = probe_channels(cancel=cancel)
-            self._use_mirror = choice.use_mirror
-        except Exception:
-            self._use_mirror = True  # 探测异常时优先镜像（国内更可能可用）
-        return bool(self._use_mirror)
+                self._route_choice = probe_channels(cancel=cancel)
+            except Exception:
+                self._route_choice = None
+        return self._route_choice
 
     def _fetch_bytes(self, url: str, cancel: threading.Event | None = None) -> bytes:
-        target = resolve_url(url, self._mirror_flag(cancel))
+        choice = self._route(cancel)
+        if choice is None:
+            # 探测异常时优先镜像（国内更可能可用）
+            target = resolve_url(url, True, None)
+        else:
+            target = resolve_url(url, choice.use_mirror, choice.mirror_prefix)
         response = requests.get(target, timeout=TIMEOUT, stream=True)
         try:
             if response.status_code != 200:

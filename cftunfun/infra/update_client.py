@@ -231,7 +231,7 @@ class ReleaseClient:
             raise UpdateError(choice.reason)
 
         # 1) API 取准确 tag（不用 /releases/latest/download 这种带缓存的路径）
-        api_url = resolve_url(API_LATEST, choice.use_mirror)
+        api_url = resolve_url(API_LATEST, choice.use_mirror, choice.mirror_prefix)
         api_data: dict[str, Any] | None = None
         tag = ""
         try:
@@ -249,6 +249,7 @@ class ReleaseClient:
             manifest_url = resolve_url(
                 f"https://github.com/{REPO}/releases/download/{tag}/{MANIFEST_NAME}",
                 choice.use_mirror,
+                choice.mirror_prefix,
             )
             try:
                 response = _request(manifest_url, cancel=cancel)
@@ -285,7 +286,7 @@ class ReleaseClient:
     ) -> Path:
         """下载并校验，返回最终路径。校验失败抛 ChecksumError 且不留残留文件。"""
         choice = self.route or self.probe(cancel=cancel)
-        url = resolve_url(info.exe_url, choice.use_mirror)
+        url = resolve_url(info.exe_url, choice.use_mirror, choice.mirror_prefix)
         self._log("info", f"开始下载 {info.version}（{choice.channel_name}）")
 
         target.parent.mkdir(parents=True, exist_ok=True)

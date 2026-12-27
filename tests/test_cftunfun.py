@@ -509,7 +509,7 @@ class TestDownloadChecksum(unittest.TestCase):
         self.addCleanup(lambda: setattr(uc, "_request", self._orig_request))
 
         client.route = type(
-            "R", (), {"use_mirror": False, "available": True, "channel_name": "直连", "reason": ""}
+            "R", (), {"use_mirror": False, "available": True, "channel_name": "直连", "reason": "", "mirror_prefix": "https://gh-proxy.com/"}
         )()
         return client
 
@@ -639,7 +639,7 @@ class TestFetchLatestTagPinning(unittest.TestCase):
 
         client = uc.ReleaseClient()
         client.route = type(
-            "R", (), {"use_mirror": False, "available": True, "channel_name": "直连", "reason": ""}
+            "R", (), {"use_mirror": False, "available": True, "channel_name": "直连", "reason": "", "mirror_prefix": "https://gh-proxy.com/"}
         )()
         return client, requested
 
@@ -714,6 +714,67 @@ class TestNetProbe(unittest.TestCase):
         bad = ProbeResult("加速镜像", False, 0.0, "超时")
         self.assertTrue(RouteChoice(ok, bad, False, "", []).available)
         self.assertFalse(RouteChoice(bad, bad, False, "", []).available)
+
+    def test_mirror_prefixes_include_both_endpoints(self):
+        from cftunfun.infra.net_probe import MIRROR_PREFIXES
+
+        self.assertIn("https://gh-proxy.com/", MIRROR_PREFIXES)
+        self.assertIn("https://v4.gh-proxy.com/", MIRROR_PREFIXES)
+
+    def test_resolve_url_uses_given_prefix(self):
+        from cftunfun.infra.net_probe import resolve_url
+
+        gh = "https://github.com/o/r/releases/download/v1/a.exe"
+        self.assertEqual(
+            resolve_url(gh, True, "https://v4.gh-proxy.com/"),
+            "https://v4.gh-proxy.com/" + gh,
+        )
+
+    def test_channel_name_reports_selected_mirror(self):
+        from cftunfun.infra.net_probe import ProbeResult, RouteChoice
+
+        direct = ProbeResult("直连", False, 0.0, "TLS 握手失败")
+        mirror = ProbeResult("gh-proxy.com", True, 1.05, "", "https://gh-proxy.com/")
+        choice = RouteChoice(direct, mirror, True, "", [direct, mirror])
+        self.assertIn("gh-proxy.com", choice.channel_name)
+        self.assertEqual(choice.mirror_prefix, "https://gh-proxy.com/")
+
+        v4 = ProbeResult("v4.gh-proxy.com", True, 1.34, "", "https://v4.gh-proxy.com/")
+        choice2 = RouteChoice(direct, v4, True, "", [direct, v4])
+        self.assertIn("v4.gh-proxy.com", choice2.channel_name)
+
+    def test_picks_fastest_mirror(self):
+        """多镜像时选延迟最低的可用镜像。"""
+        from unittest import mock
+
+        from cftunfun.infra import net_probe
+
+        def fake_probe_one(name, url, timeout, prefix=""):
+            if name == "直连":
+                return net_probe.ProbeResult(name, False, 0.0, "TLS 握手失败")
+            # 让 v4 更快，验证选择不依赖列表顺序
+            latency = 0.5 if "v4" in prefix else 1.8
+            return net_probe.ProbeResult(name, True, latency, "", prefix)
+
+        with mock.patch.object(net_probe, "_probe_one", fake_probe_one):
+            choice = net_probe.probe_channels()
+        self.assertTrue(choice.use_mirror)
+        self.assertEqual(choice.mirror_prefix, "https://v4.gh-proxy.com/")
+
+    def test_direct_wins_when_fast_enough(self):
+        from unittest import mock
+
+        from cftunfun.infra import net_probe
+
+        def fake_probe_one(name, url, timeout, prefix=""):
+            if name == "直连":
+                return net_probe.ProbeResult(name, True, 0.3)
+            return net_probe.ProbeResult(name, True, 0.2, "", prefix)
+
+        with mock.patch.object(net_probe, "_probe_one", fake_probe_one):
+            choice = net_probe.probe_channels()
+        self.assertFalse(choice.use_mirror)
+        self.assertIn("直连", choice.channel_name)
 
 
 if __name__ == "__main__":

@@ -122,6 +122,7 @@ class CloudflaredCli:
         url = resolve_url(
             "https://api.github.com/repos/cloudflare/cloudflared/releases/latest",
             choice.use_mirror,
+            choice.mirror_prefix,
         )
         self.log_bus.info(f"查询 cloudflared 最新版本（{choice.channel_name}）")
         try:

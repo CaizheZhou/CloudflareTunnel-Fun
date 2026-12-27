@@ -1,10 +1,10 @@
 """GitHub 连通性探测与国内加速镜像选择（零 UI 依赖）。
 
 国内环境常出现 GitHub 直连 TLS 失败或延迟极高。策略：
-  1. 并发探测「直连」与「加速镜像」的延迟；
+  1. 并发探测「直连」与各加速镜像的延迟；
   2. 直连可用且延迟不超过阈值 → 用直连；
-  3. 直连失败或延迟过高 → 用加速镜像（gh-proxy.com）；
-  4. 两者都不可用 → 明确报错，绝不静默假装成功。
+  3. 直连失败或延迟过高 → 用延迟最低的可用镜像；
+  4. 全部不可用 → 明确报错，绝不静默假装成功。
 
 镜像只做前缀拼接：`https://gh-proxy.com/https://github.com/...`，因此镜像
 域名必须写在白名单里，避免任意 URL 被送到第三方。
@@ -19,13 +19,22 @@ from dataclasses import dataclass, field
 
 import requests
 
-MIRROR_PREFIX = "https://gh-proxy.com/"
+# 加速镜像候选，按「通常可用性」排序；实际选择取决于探测到的延迟。
+# gh-proxy.com 与 v4.gh-proxy.com 是同一服务的两个入口：
+# v4 会 301 到 v4.gh-proxy.org，多一跳所以通常更慢，但部分地区 v4 更通。
+MIRROR_PREFIXES: tuple[str, ...] = (
+    "https://gh-proxy.com/",
+    "https://v4.gh-proxy.com/",
+)
+
+# 兼容旧引用（单镜像时代的常量）
+MIRROR_PREFIX = MIRROR_PREFIXES[0]
+
 # 直连延迟超过该值视为「国内弱网」，改用镜像（秒）
 DIRECT_LATENCY_LIMIT = 2.5
 PROBE_TIMEOUT = 4.0
 # 探针地址：必须与真实用途同域名族，才能反映真实可达性
 DIRECT_PROBE = "https://api.github.com/zen"
-MIRROR_PROBE = MIRROR_PREFIX + "https://api.github.com/zen"
 
 
 @dataclass
@@ -36,6 +45,7 @@ class ProbeResult:
     ok: bool
     latency: float = 0.0
     error: str = ""
+    prefix: str = ""  # 镜像通道对应的前缀，直连为空
 
     @property
     def label(self) -> str:
@@ -49,7 +59,7 @@ class RouteChoice:
     """最终选定的通道。"""
 
     direct: ProbeResult
-    mirror: ProbeResult
+    mirror: ProbeResult  # 被选中的镜像（或延迟最低的可用镜像）
     use_mirror: bool
     reason: str
     probes: list[ProbeResult] = field(default_factory=list)
@@ -60,31 +70,43 @@ class RouteChoice:
 
     @property
     def channel_name(self) -> str:
-        if self.use_mirror:
-            return "加速镜像 gh-proxy.com"
+        if self.use_mirror and self.mirror.prefix:
+            host = self.mirror.prefix.split("//", 1)[-1].strip("/")
+            return f"加速镜像 {host}"
         return "GitHub 直连"
 
+    @property
+    def mirror_prefix(self) -> str:
+        """当前应使用的镜像前缀（直连时为候选中的第一个，仅作占位）。"""
+        return self.mirror.prefix or MIRROR_PREFIXES[0]
 
-def _probe_one(name: str, url: str, timeout: float) -> ProbeResult:
+
+def _host_label(prefix: str) -> str:
+    return prefix.split("//", 1)[-1].strip("/") or prefix
+
+
+def _probe_one(name: str, url: str, timeout: float, prefix: str = "") -> ProbeResult:
     start = time.monotonic()
     try:
-        response = requests.get(url, timeout=(timeout, timeout), stream=True)
+        # allow_redirects=True：v4.gh-proxy.com 会 301 到 v4.gh-proxy.org，
+        # 不跟随的话会误判为不可用。
+        response = requests.get(url, timeout=(timeout, timeout), stream=True, allow_redirects=True)
         elapsed = time.monotonic() - start
         response.close()
         if response.status_code >= 400:
-            return ProbeResult(name, False, elapsed, f"HTTP {response.status_code}")
-        return ProbeResult(name, True, elapsed)
+            return ProbeResult(name, False, elapsed, f"HTTP {response.status_code}", prefix)
+        return ProbeResult(name, True, elapsed, "", prefix)
     except requests.exceptions.Timeout:
-        return ProbeResult(name, False, time.monotonic() - start, "超时")
+        return ProbeResult(name, False, time.monotonic() - start, "超时", prefix)
     except requests.exceptions.SSLError:
-        return ProbeResult(name, False, time.monotonic() - start, "TLS 握手失败")
+        return ProbeResult(name, False, time.monotonic() - start, "TLS 握手失败", prefix)
     except requests.exceptions.ConnectionError as exc:
         detail = "连接失败"
         if isinstance(getattr(exc.args[0], "reason", None), socket.gaierror):
             detail = "DNS 解析失败"
-        return ProbeResult(name, False, time.monotonic() - start, detail)
+        return ProbeResult(name, False, time.monotonic() - start, detail, prefix)
     except requests.exceptions.RequestException as exc:
-        return ProbeResult(name, False, time.monotonic() - start, type(exc).__name__)
+        return ProbeResult(name, False, time.monotonic() - start, type(exc).__name__, prefix)
 
 
 def probe_channels(
@@ -93,45 +115,85 @@ def probe_channels(
     direct_limit: float = DIRECT_LATENCY_LIMIT,
     cancel: threading.Event | None = None,
 ) -> RouteChoice:
-    """并发探测直连与镜像，返回通道选择结果。"""
+    """并发探测直连与所有镜像，返回通道选择结果。"""
     results: dict[str, ProbeResult] = {}
+    keys = ["direct", *(f"mirror{i}" for i in range(len(MIRROR_PREFIXES)))]
 
-    def worker(name: str, url: str) -> None:
+    def worker(key: str, name: str, url: str, prefix: str = "") -> None:
         if cancel is not None and cancel.is_set():
             return
-        results[name] = _probe_one(name, url, timeout)
+        results[key] = _probe_one(name, url, timeout, prefix)
 
-    threads = [
-        threading.Thread(target=worker, args=("直连", DIRECT_PROBE), daemon=True),
-        threading.Thread(target=worker, args=("加速镜像", MIRROR_PROBE), daemon=True),
-    ]
+    threads = [threading.Thread(target=worker, args=("direct", "直连", DIRECT_PROBE), daemon=True)]
+    for index, prefix in enumerate(MIRROR_PREFIXES):
+        threads.append(
+            threading.Thread(
+                target=worker,
+                args=(f"mirror{index}", _host_label(prefix), prefix + DIRECT_PROBE, prefix),
+                daemon=True,
+            )
+        )
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(timeout + 1.0)
 
-    direct = results.get("直连", ProbeResult("直连", False, 0.0, "探测未完成"))
-    mirror = results.get("加速镜像", ProbeResult("加速镜像", False, 0.0, "探测未完成"))
+    direct = results.get("direct", ProbeResult("直连", False, 0.0, "探测未完成"))
+    mirrors = [results.get(k) for k in keys[1:]]
+    mirrors = [m for m in mirrors if m is not None]
+    ok_mirrors = sorted((m for m in mirrors if m.ok), key=lambda m: m.latency)
+    # 未选中镜像时的占位：优先展示探测到的最快镜像，否则第一个候选
+    fallback_mirror = ok_mirrors[0] if ok_mirrors else (
+        mirrors[0] if mirrors else ProbeResult(_host_label(MIRROR_PREFIXES[0]), False, 0.0, "未探测", MIRROR_PREFIXES[0])
+    )
 
     if direct.ok and direct.latency <= direct_limit:
-        return RouteChoice(direct, mirror, False, f"直连延迟 {direct.latency:.2f}s 低于阈值 {direct_limit}s", [direct, mirror])
-    if mirror.ok:
+        return RouteChoice(
+            direct,
+            fallback_mirror,
+            False,
+            f"直连延迟 {direct.latency:.2f}s 低于阈值 {direct_limit}s",
+            [direct, *mirrors],
+        )
+
+    if ok_mirrors:
+        best = ok_mirrors[0]
         if direct.ok:
-            reason = f"直连延迟 {direct.latency:.2f}s 超过阈值 {direct_limit}s，改用加速镜像"
+            reason = (
+                f"直连延迟 {direct.latency:.2f}s 超过阈值 {direct_limit}s，"
+                f"改用最快的镜像 {_host_label(best.prefix)}（{best.latency:.2f}s）"
+            )
         else:
-            reason = f"直连不可用（{direct.error}），改用加速镜像"
-        return RouteChoice(direct, mirror, True, reason, [direct, mirror])
+            reason = f"直连不可用（{direct.error}），改用镜像 {_host_label(best.prefix)}（{best.latency:.2f}s）"
+        return RouteChoice(direct, best, True, reason, [direct, *mirrors])
+
     if direct.ok:
-        # 镜像挂了但直连只是慢：慢也比不可用强
-        return RouteChoice(direct, mirror, False, f"镜像不可用，回退直连（{direct.latency:.2f}s）", [direct, mirror])
-    return RouteChoice(direct, mirror, False, "直连与加速镜像均不可用，请检查网络后重试", [direct, mirror])
+        # 所有镜像都挂了但直连只是慢：慢也比不可用强
+        return RouteChoice(
+            direct,
+            fallback_mirror,
+            False,
+            f"所有镜像不可用，回退直连（{direct.latency:.2f}s）",
+            [direct, *mirrors],
+        )
+    return RouteChoice(
+        direct,
+        fallback_mirror,
+        False,
+        "直连与所有加速镜像均不可用，请检查网络后重试",
+        [direct, *mirrors],
+    )
 
 
-def resolve_url(url: str, use_mirror: bool) -> str:
-    """按通道改写 URL。镜像只允许用于 github.com / api.github.com。"""
+def resolve_url(url: str, use_mirror: bool, prefix: str | None = None) -> str:
+    """按通道改写 URL。镜像只允许用于 github.com / api.github.com。
+
+    prefix 为空时使用 MIRROR_PREFIXES 中的第一个；调用方通常传入
+    RouteChoice.mirror_prefix 以使用探测到的最快镜像。
+    """
     if not use_mirror:
         return url
     if not url.startswith(("https://github.com/", "https://api.github.com/")):
         # 非 GitHub 域名绝不经过第三方镜像
         return url
-    return MIRROR_PREFIX + url
+    return (prefix or MIRROR_PREFIX) + url
