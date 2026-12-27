@@ -13,9 +13,9 @@ jobs:
     name: Build & Publish Release
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -44,7 +44,7 @@ jobs:
           s = re.sub(r"FileVersion', '[\d.]+'", f"FileVersion', '{v}.0'", s)
           s = re.sub(r"ProductVersion', '[\d.]+'", f"ProductVersion', '{v}.0'", s)
           open(p, "w", encoding="utf-8").write(s)
-          print(s)
+          print(f"version_info.txt synced to {v}")
 
       - name: Build EXE
         run: >
