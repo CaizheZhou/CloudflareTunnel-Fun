@@ -191,6 +191,8 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
         "![UI](https://img.shields.io/badge/UI-PySide6%20%2B%20Fluent-0A84FF?style=flat-square)",
         "![License](https://img.shields.io/badge/license-AGPL--3.0%20%2B%20Commercial-important?style=flat-square)",
         "",
+        "<sub>Windows / macOS / Linux · Python 3.12 · PySide6 + Fluent Widgets · AGPL-3.0 + 商业授权</sub>",
+        "",
         "</div>",
         "",
     ]
