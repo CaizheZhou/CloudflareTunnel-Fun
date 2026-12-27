@@ -45,22 +45,36 @@ jobs:
       - id: pick
         shell: bash
         run: |
-          ALL='[
+          # 多行值必须用 `key<<DELIM` 语法写入 $GITHUB_OUTPUT；
+          # 直接 `echo "platforms=$JSON"` 会被当成多行 key-value 解析并报
+          # 「Invalid format」（实测踩到）。
+          read -r -d '' ALL <<'JSON' || true
+          [
             {"name":"windows-x64","os":"windows-latest","asset":"cftunfun-windows-x64.exe","python":"3.12"},
             {"name":"windows-arm64","os":"windows-11-arm","asset":"cftunfun-windows-arm64.exe","python":"3.12"},
             {"name":"linux-x64","os":"ubuntu-latest","asset":"cftunfun-linux-x64","python":"3.12"},
             {"name":"linux-arm64","os":"ubuntu-24.04-arm","asset":"cftunfun-linux-arm64","python":"3.12"}
-          ]'
-          WINDOWS_ONLY='[
+          ]
+          JSON
+          read -r -d '' WINDOWS_ONLY <<'JSON' || true
+          [
             {"name":"windows-x64","os":"windows-latest","asset":"cftunfun-windows-x64.exe","python":"3.12"}
-          ]'
+          ]
+          JSON
+
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.platforms }}" = "all" ]; then
-            echo "platforms=$ALL" >> "$GITHUB_OUTPUT"
+            VALUE="$ALL"
             echo "构建全部平台（手动触发）"
           else
-            echo "platforms=$WINDOWS_ONLY" >> "$GITHUB_OUTPUT"
+            VALUE="$WINDOWS_ONLY"
             echo "只构建 windows-x64（tag 推送 / 手动选择 windows-only）"
           fi
+
+          {
+            echo "platforms<<EOF_JSON"
+            echo "$VALUE"
+            echo "EOF_JSON"
+          } >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.name }}
