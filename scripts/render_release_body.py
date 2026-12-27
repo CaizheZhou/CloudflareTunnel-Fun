@@ -26,6 +26,14 @@ from pathlib import Path
 
 REPO = "CaizheZhou/CloudflareTunnel-Fun"
 
+# 发布资产与展示名；第三项标记该平台是否为默认下载目标
+PLATFORM_ROWS: list[tuple[str, str, bool]] = [
+    ("cftunfun-windows-x64.exe", "Windows 64 位（绝大多数电脑）", True),
+    ("cftunfun-windows-arm64.exe", "Windows on ARM（骁龙笔记本）", False),
+    ("cftunfun-linux-x64", "Linux x86_64", False),
+    ("cftunfun-linux-arm64", "Linux ARM64", False),
+]
+
 # 提交标题 → 分类。按顺序匹配，先命中者生效。
 CATEGORIES: list[tuple[str, str, str]] = [
     ("feat", "✨ 新功能", "新功能"),
@@ -172,6 +180,14 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
         # 拿不到真实列表时，保守列出前两个（v1.3.0 起必有）
         published_assets = {"cftunfun.exe", "cftunfun.exe.sha256"}
     size_mb = f"{size / 1048576:.1f} MB" if isinstance(size, int) and size else "—"
+    # 正文里提到「下载哪个文件」时必须用真实资产名：多平台发布后主资产是
+    # cftunfun-windows-x64.exe，写死 cftunfun.exe 会指向一个 404 链接。
+    primary_asset = str((manifest or {}).get("default") or "")
+    if not primary_asset or primary_asset not in published_assets:
+        primary_asset = next(
+            (a for a, _label, primary in PLATFORM_ROWS if primary and a in published_assets),
+            "cftunfun.exe",
+        )
 
     dl = f"https://github.com/{REPO}/releases/download/{tag}"
     lines: list[str] = []
@@ -204,12 +220,7 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
     ]
 
     # ---- 下载区（最重要的信息放最前）----
-    platform_rows = [
-        ("cftunfun-windows-x64.exe", "Windows 64 位（绝大多数电脑）", True),
-        ("cftunfun-windows-arm64.exe", "Windows on ARM（骁龙笔记本）", False),
-        ("cftunfun-linux-x64", "Linux x86_64", False),
-        ("cftunfun-linux-arm64", "Linux ARM64", False),
-    ]
+    platform_rows = PLATFORM_ROWS
     rows = [
         "## 📦 下载",
         "",
@@ -245,7 +256,7 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
             "<details>",
             "<summary><b>🔐 校验下载的文件（强烈建议）</b></summary>",
             "",
-            "本版本 `cftunfun.exe` 的 SHA256：",
+            "本版本 `{}` 的 SHA256：".format(primary_asset),
             "",
             "```",
             sha256,
@@ -254,13 +265,13 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
             "**PowerShell：**",
             "",
             "```powershell",
-            "Get-FileHash .\\cftunfun.exe -Algorithm SHA256 | Format-List",
+            "Get-FileHash .\\{} -Algorithm SHA256 | Format-List".format(primary_asset),
             "```",
             "",
             "**CMD：**",
             "",
             "```bat",
-            "certutil -hashfile cftunfun.exe SHA256",
+            "certutil -hashfile {} SHA256".format(primary_asset),
             "```",
             "",
             "两者结果应与上面的值完全一致。不一致请**不要运行**，重新下载。",
@@ -302,7 +313,7 @@ def render(tag: str, cwd: Path | None = None, manifest_path: Path | None = None)
     lines += [
         "## 💡 快速开始",
         "",
-        "1. 下载上面的 `cftunfun.exe`，放到任意目录双击运行（无需安装）",
+        "1. 下载上面的 `{}`，放到任意目录双击运行（无需安装）".format(primary_asset),
         "2. 先把你的本地 HTTP 服务跑起来，例如 `python -m http.server 8088`",
         "3. 打开程序 → **快速隧道** → 端口填 `8088` → 点「检测端口」确认能连通 → 点「启动快速隧道」",
         "4. 复制弹出的 `https://xxx.trycloudflare.com` 地址，这就是公网可访问的链接",
