@@ -27,27 +27,22 @@ jobs:
             os: windows-latest
             asset: cftunfun-windows-x64.exe
             python: "3.12"
-            pyinstaller_args: ""
           - name: windows-arm64
             os: windows-11-arm
             asset: cftunfun-windows-arm64.exe
             python: "3.12"
-            pyinstaller_args: ""
           - name: linux-x64
             os: ubuntu-latest
             asset: cftunfun-linux-x64
             python: "3.12"
-            pyinstaller_args: ""
           - name: linux-arm64
             os: ubuntu-24.04-arm
             asset: cftunfun-linux-arm64
             python: "3.12"
-            pyinstaller_args: ""
           - name: macos-universal
             os: macos-latest
             asset: cftunfun-macos-universal
             python: "3.12"
-            pyinstaller_args: "--target-arch universal2"
 
     steps:
       # fetch-depth: 0 必需——生成 changelog 要遍历 tag 与提交历史
@@ -64,6 +59,8 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
+          # macOS 上 PyInstaller 需要 icns 图标；有 Pillow 才能从 ico 自动转换
+          pip install pillow
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
@@ -94,15 +91,20 @@ jobs:
           pyinstaller --noconfirm --clean --onefile --windowed
           --name cftunfun --icon assets/cftunfun.ico
           --version-file version_info.txt
-          ${{ matrix.pyinstaller_args }}
           --collect-all qfluentwidgets main.py
 
-      - name: Build (Unix)
-        if: runner.os != 'Windows'
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: >
+          pyinstaller --noconfirm --clean --onedir --windowed
+          --name CftunFun --icon assets/cftunfun.ico
+          --collect-all qfluentwidgets main.py
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
         run: >
           pyinstaller --noconfirm --clean --onefile --windowed
           --name cftunfun --icon assets/cftunfun.ico
-          ${{ matrix.pyinstaller_args }}
           --collect-all qfluentwidgets main.py
 
       - name: Rename artifact (Windows)
@@ -112,8 +114,17 @@ jobs:
           Move-Item dist/cftunfun.exe "dist/${{ matrix.asset }}"
           Get-ChildItem dist
 
-      - name: Rename artifact (Unix)
-        if: runner.os != 'Windows'
+      - name: Package artifact (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cd dist
+          # macOS 的 --windowed 产出 .app 目录，打成 zip 分发
+          zip -qry "${{ matrix.asset }}.zip" CftunFun.app
+          rm -rf CftunFun CftunFun.app
+          ls -la
+
+      - name: Rename artifact (Linux)
+        if: runner.os == 'Linux'
         run: |
           mv dist/cftunfun "dist/${{ matrix.asset }}"
           chmod +x "dist/${{ matrix.asset }}"
@@ -122,7 +133,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: dist/${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}*
           if-no-files-found: error
 
   publish:
