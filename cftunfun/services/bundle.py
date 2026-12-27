@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .account_transfer import AccountTransferService
 from .auth_service import AuthService
 from .connectivity_service import ConnectivityService
 from .demo_server import DemoServer
@@ -32,3 +33,5 @@ class ServiceBundle:
         self.demo = DemoServer()
         # 启动连通性检测：DNS / Cloudflare / 隧道边缘 / 更新通道
         self.connectivity = ConnectivityService(ctx)
+        # 账号数据一键导出 / 导入（跨电脑搬运同一份配置）
+        self.transfer = AccountTransferService(ctx)

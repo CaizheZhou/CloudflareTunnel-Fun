@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -44,6 +45,9 @@ class AccountTab(QWidget):
         outer.setContentsMargins(36, 28, 36, 24)
         outer.setSpacing(20)
         outer.addWidget(PageHeader("账号与凭据", "CLI 授权（cert.pem）与 Cloudflare API Token 是两套独立凭据，命名隧道需同时就绪"))
+
+        # 搬运卡片放在标题正下方：账号页内容较长，放底部会被挤出可视区
+        outer.addWidget(self._build_transfer_card())
 
         row = QHBoxLayout()
         row.setSpacing(20)
@@ -177,6 +181,107 @@ class AccountTab(QWidget):
         controller.stateChanged.connect(self._on_state)
         self.refresh()
         self.signals.credentials_changed.connect(self.refresh)
+
+    # ---------- 账号数据搬运（导出 / 导入） ----------
+    def _build_transfer_card(self) -> SectionCard:
+        """一键把账号数据搬到另一台电脑：导出一个 zip，那边导入即可。"""
+        card = SectionCard(
+            "账号数据一键搬运",
+            "导出 / 导入的是账号凭据（API Token、cert.pem、命名隧道记录），"
+            "不含主题、端口等本机偏好",
+            self,
+            FluentIcon.SAVE,
+        )
+
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.export_btn = PrimaryPushButton(FluentIcon.SAVE, "导出账号数据", self)
+        self.export_btn.setFixedHeight(36)
+        self.export_btn.setToolTip("把当前账号数据打包成一个 zip，可拷到另一台电脑直接导入")
+        self.export_btn.clicked.connect(self._export_account)
+        self.import_btn = PushButton(FluentIcon.DOWNLOAD, "导入账号数据", self)
+        self.import_btn.setFixedHeight(36)
+        self.import_btn.setToolTip("选择之前导出的 zip，整份替换本机账号数据（导入前会自动备份）")
+        self.import_btn.clicked.connect(self._import_account)
+        row.addWidget(self.export_btn)
+        row.addWidget(self.import_btn)
+        row.addStretch(1)
+        card.body.addLayout(row)
+
+        self.transfer_note = CaptionLabel(
+            "导出包内含 API Token 与 cert.pem，等于账号控制权，请勿发给不可信的人；"
+            "导入会整份替换本机账号数据，覆盖前自动备份到 ~/.cftunfun/backup/。",
+            self,
+        )
+        self.transfer_note.setWordWrap(True)
+        card.body.addWidget(self.transfer_note)
+        return card
+
+    def _export_account(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        default = f"cftunfun-account-{datetime.now():%Y%m%d-%H%M}.zip"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出账号数据", default, "CftunFun 账号包 (*.zip)"
+        )
+        if not path:
+            return
+        try:
+            snapshot = self.ctx.services.transfer.export_to(Path(path))
+        except Exception as exc:
+            notify_error(self, "导出失败", str(exc))
+            return
+        notify_success(
+            self,
+            "账号数据已导出",
+            f"{Path(path).name}：{snapshot.tunnel_count} 条隧道记录"
+            f"{'，含 cert.pem' if snapshot.has_cert else '，未含 cert.pem'}",
+        )
+        self.refresh()
+
+    def _import_account(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入账号数据", "", "CftunFun 账号包 (*.zip)"
+        )
+        if not path:
+            return
+        try:
+            preview = self.ctx.services.transfer.preview(Path(path))
+        except Exception as exc:
+            notify_error(self, "导入包无效", str(exc))
+            return
+
+        # 先让用户看清包里有什么，再决定是否整份替换
+        box = MessageBox(
+            "导入账号数据",
+            f"将用该包整份替换本机的账号数据。\n\n"
+            f"导出时间：{preview['exported_at'] or '未知'}\n"
+            f"API Token：{'有' if preview['has_token'] else '无'}\n"
+            f"命名隧道：{preview['tunnel_count']} 条\n"
+            f"cert.pem：{'有' if preview['has_cert'] else '无'}\n\n"
+            f"覆盖前会自动备份现有数据。",
+            self,
+        )
+        box.yesButton.setText("导入并替换")
+        box.cancelButton.setText("取消")
+        fill_message_box(box, min_width=560)
+        if not box.exec():
+            return
+        try:
+            snapshot = self.ctx.services.transfer.import_from(Path(path))
+        except Exception as exc:
+            notify_error(self, "导入失败", str(exc))
+            return
+        notify_success(
+            self,
+            "账号数据已导入",
+            f"已载入 {snapshot.tunnel_count} 条隧道记录"
+            f"{'，cert.pem 已就位' if snapshot.has_cert else ''}；重启后生效。",
+        )
+        self.refresh()
+        self.signals.credentials_changed.emit()
 
     def refresh(self) -> None:
         try:
