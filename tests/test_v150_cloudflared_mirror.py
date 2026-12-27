@@ -146,7 +146,6 @@ class TestPickFallsBackToOfficial(unittest.TestCase):
         self.assertEqual(asset.size, 56006800)
 
     def test_win_arm64_prefers_x64_mirror_asset(self):
-        mirror = CloudflaredMirror()
         manifest = MirrorManifest(
             version="2026.12.2",
             assets={
@@ -169,7 +168,17 @@ class TestPickFallsBackToOfficial(unittest.TestCase):
 
 
 class TestDownloadUsesMirrorChannel(unittest.TestCase):
-    """回归核心：下载必须走通道选择，不能直接打 github.com。"""
+    """回归核心：下载必须走通道选择，不能直接打 github.com。
+
+    不要断言「URL 里必须含 gh-proxy」——GitHub Actions 在海外，直连可用时
+    通道探测会选直连，那个断言在 CI 上必然失败（这里踩过一次）。
+    显式打桩探测结果，两个分支都覆盖。
+    """
+
+    URL = (
+        "https://github.com/cloudflare/cloudflared/releases/latest/download/"
+        "cloudflared-windows-amd64.exe"
+    )
 
     def _cli(self, root: Path):
         from cftunfun.core.log_bus import LogBus
@@ -180,28 +189,77 @@ class TestDownloadUsesMirrorChannel(unittest.TestCase):
         bus = LogBus()
         return CloudflaredCli(ProcessRunner(bus), PlatformPaths(root), bus), bus
 
-    def test_url_goes_through_mirror(self):
+    def _choice(self, *, use_mirror: bool):
+        from cftunfun.infra.net_probe import MIRROR_PREFIX, ProbeResult, RouteChoice
+
+        direct = ProbeResult(name="直连", ok=not use_mirror, latency=0.1)
+        mirror = ProbeResult(
+            name="gh-proxy.com", ok=True, latency=0.5, prefix=MIRROR_PREFIX
+        )
+        return RouteChoice(
+            direct=direct, mirror=mirror, use_mirror=use_mirror, reason="test"
+        )
+
+    def _run_with_route(self, *, use_mirror: bool):
+        from cftunfun.infra.net_probe import MIRROR_PREFIX
+
         root = Path(tempfile.mkdtemp())
+        used: list[str] = []
+        payload = b"MZ" + b"\x00" * 100
         try:
-            cli, bus = self._cli(root)
+            cli, _bus = self._cli(root)
             target = root / "cloudflared.exe"
-            url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
-            payload = b"MZ" + b"\x00" * 100
-            used: list[str] = []
 
             def fake_stream(candidate, dest, cancel=None):
                 used.append(candidate)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(payload)
 
-            with mock.patch.object(cli, "_stream_to", side_effect=fake_stream):
-                cli._download_binary(url, target)
+            with mock.patch.object(cli, "_stream_to", side_effect=fake_stream),                  mock.patch(
+                     "cftunfun.infra.net_probe.probe_channels",
+                     return_value=self._choice(use_mirror=use_mirror),
+                 ):
+                cli._download_binary(self.URL, target)
+            self.assertTrue(target.exists(), "下载应成功")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+        return used, MIRROR_PREFIX
 
-            self.assertTrue(used, "没有发生下载")
-            self.assertTrue(
-                any("gh-proxy" in u for u in used),
-                f"下载未走加速镜像，实际 URL：{used}",
-            )
+    def test_prefers_mirror_when_probe_says_so(self):
+        used, prefix = self._run_with_route(use_mirror=True)
+        self.assertTrue(used, "没有发生下载")
+        self.assertTrue(used[0].startswith(prefix), f"首选不是镜像：{used[0]}")
+
+    def test_uses_direct_when_available(self):
+        used, _prefix = self._run_with_route(use_mirror=False)
+        self.assertTrue(used)
+        self.assertEqual(used[0], self.URL, "直连可用时应先试直连")
+
+    def test_first_channel_failure_falls_back(self):
+        """首选通道失败必须换下一个通道，而不是直接放弃。"""
+        from cftunfun.infra.process_runner import ProcessError
+
+        root = Path(tempfile.mkdtemp())
+        used: list[str] = []
+        payload = b"MZok"
+        try:
+            cli, _bus = self._cli(root)
+            target = root / "cloudflared.exe"
+
+            def flaky_stream(candidate, dest, cancel=None):
+                used.append(candidate)
+                if len(used) == 1:
+                    raise ProcessError("模拟首个通道失败")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(payload)
+
+            with mock.patch.object(cli, "_stream_to", side_effect=flaky_stream),                  mock.patch(
+                     "cftunfun.infra.net_probe.probe_channels",
+                     return_value=self._choice(use_mirror=True),
+                 ):
+                cli._download_binary(self.URL, target)
+            self.assertGreaterEqual(len(used), 2, "首个通道失败后应重试其它通道")
+            self.assertTrue(target.exists())
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
