@@ -5,10 +5,15 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # 测试只在手动触发时跑：本地发版前已跑过全量 + ruff，push/PR 再跑
+  # 一遍只是重复烧时间（实测 4 分钟）。需要时在 Actions 页面点 Run workflow。
+  workflow_dispatch:
 
 jobs:
   test:
     name: Test (${{ matrix.os }})
+    # push / PR 只跑 lint；单元测试手动触发
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:

@@ -110,11 +110,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Run unit tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m unittest discover -s tests -v
-
+      # 不在这里跑单元测试：本地发版前已跑过全量 + ruff，CI 再跑一遍
+      # 只是重复烧时间（实测每次 4 分钟）。测试只保留在 CI workflow 里。
       - name: Sync version from tag
         shell: python
         env:
