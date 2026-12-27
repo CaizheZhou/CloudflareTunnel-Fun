@@ -779,8 +779,9 @@ class TestNetProbe(unittest.TestCase):
             latency = 0.5 if "v4" in prefix else 1.8
             return net_probe.ProbeResult(name, True, latency, "", prefix)
 
+        # fresh=True 绕开会话缓存：这个用例验证的是探测算法本身
         with mock.patch.object(net_probe, "_probe_one", fake_probe_one):
-            choice = net_probe.probe_channels()
+            choice = net_probe.probe_channels(fresh=True)
         self.assertTrue(choice.use_mirror)
         self.assertEqual(choice.mirror_prefix, "https://v4.gh-proxy.com/")
 
@@ -795,7 +796,7 @@ class TestNetProbe(unittest.TestCase):
             return net_probe.ProbeResult(name, True, 0.2, "", prefix)
 
         with mock.patch.object(net_probe, "_probe_one", fake_probe_one):
-            choice = net_probe.probe_channels()
+            choice = net_probe.probe_channels(fresh=True)
         self.assertFalse(choice.use_mirror)
         self.assertIn("直连", choice.channel_name)
 

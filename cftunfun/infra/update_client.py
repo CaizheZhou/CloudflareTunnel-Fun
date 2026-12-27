@@ -207,12 +207,21 @@ class ReleaseClient:
             return
         getattr(self.log_bus, level, self.log_bus.info)(text)
 
-    def probe(self, *, cancel: threading.Event | None = None) -> RouteChoice:
-        """探测通道并记录选择原因。"""
-        choice = probe_channels(cancel=cancel)
+    def probe(self, *, cancel: threading.Event | None = None, fresh: bool = False) -> RouteChoice:
+        """取通道并记录选择原因。
+
+        通道在本会话内已固定（启动时探测一次），所以这里默认不重复打印
+        每个探测项——那会让日志在每次检查更新时刷一遍同样的三行。
+        只有真正重新探测（fresh=True）时才输出完整结果。
+        """
+        before = None
+        if fresh:
+            before = self.route
+        choice = probe_channels(cancel=cancel, fresh=fresh)
         self.route = choice
-        for probe in choice.probes:
-            (self._log("info", f"更新通道探测：{probe.label}"))
+        if fresh or before is None or before.channel_name != choice.channel_name:
+            for probe in choice.probes:
+                self._log("info", f"更新通道探测：{probe.label}")
         if choice.available:
             self._log("info", f"更新通道：{choice.channel_name}（{choice.reason}）")
         else:

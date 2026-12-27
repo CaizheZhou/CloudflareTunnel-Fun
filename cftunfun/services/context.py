@@ -44,6 +44,34 @@ class AppContext:
         from .bundle import ServiceBundle
 
         self.services = ServiceBundle(self)
+        self._warm_up_route()
+
+    def _warm_up_route(self) -> None:
+        """后台预热 GitHub 通道，让整个会话复用同一条路。
+
+        一次探测约 1.4s（三个域名并发取最慢那个）。原来更新检查、cloudflared
+        下载、镜像清单、打赏名单各自 probe 一遍，用户点一次「检查更新」就要
+        白等好几秒。现在启动时探一次并钉住，下次启动重新探。
+
+        放后台线程：探测要等网络，绝不能挡住窗口出现。
+        """
+        from ..infra import net_probe
+
+        def run() -> None:
+            try:
+                choice = net_probe.session_route(cancel=self.global_cancel)
+            except Exception as exc:  # 探测失败不致命，后续请求会各自重试
+                self.log_bus.warn(f"启动通道探测失败：{exc}")
+                return
+            if choice.available:
+                self.log_bus.info(
+                    f"更新通道已固定为「{choice.channel_name}」"
+                    f"（{choice.reason}），本会话内所有下载都走它"
+                )
+            else:
+                self.log_bus.warn(f"所有 GitHub 通道均不可用：{choice.reason}")
+
+        threading.Thread(target=run, daemon=True, name="net-probe-warmup").start()
 
     @property
     def binary(self) -> str:

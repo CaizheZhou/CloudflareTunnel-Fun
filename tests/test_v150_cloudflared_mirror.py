@@ -192,12 +192,18 @@ class TestDownloadUsesMirrorChannel(unittest.TestCase):
     def _choice(self, *, use_mirror: bool):
         from cftunfun.infra.net_probe import MIRROR_PREFIX, ProbeResult, RouteChoice
 
-        direct = ProbeResult(name="直连", ok=not use_mirror, latency=0.1)
+        # 直连始终标为「可用」：国内真实情况就是小请求（探测）能通、
+        # 大文件下载被掐。回退逻辑正是为这个场景设计的。
+        direct = ProbeResult(name="直连", ok=True, latency=0.1)
         mirror = ProbeResult(
             name="gh-proxy.com", ok=True, latency=0.5, prefix=MIRROR_PREFIX
         )
         return RouteChoice(
-            direct=direct, mirror=mirror, use_mirror=use_mirror, reason="test"
+            direct=direct,
+            mirror=mirror,
+            use_mirror=use_mirror,
+            reason="test",
+            probes=[direct, mirror],
         )
 
     def _run_with_route(self, *, use_mirror: bool):

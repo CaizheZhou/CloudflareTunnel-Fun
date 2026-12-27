@@ -32,6 +32,31 @@ def _fill_content(box: MessageBox, container: QWidget, *, min_width: int = 560) 
     fill_message_box(box, container, min_width=min_width)
 
 
+def _version_gap(current: str, latest: str) -> int:
+    """估算跨越了几个发布版本，仅用于「跳过 N 个版本」的提示文案。
+
+    版本号的发布密度不固定（补丁号可能只差 1、也可能是 20 个提交），
+    所以这里只判断「是否需要提示跳过」，不做精确计数：
+      * 同一次版本内：按补丁号差算；
+      * 次版本不同：至少跳过了一个次版本，返回一个 >1 的值即可。
+    无法解析时返回 0（不显示提示）。
+    """
+    from ..core.version import VersionParseError, parse_version
+
+    try:
+        cur, _ = parse_version(current)
+        new, _ = parse_version(latest)
+    except VersionParseError:
+        return 0
+    if new <= cur:
+        return 0
+    if cur[0] != new[0]:
+        return 2  # 跨主版本
+    if cur[1] != new[1]:
+        return 2  # 跨次版本：中间至少有一个次版本被跳过
+    return new[2] - cur[2]
+
+
 class UpdatePanel(QWidget):
     """设置页「软件更新」卡片内容。"""
 
@@ -118,6 +143,19 @@ class UpdatePanel(QWidget):
             layout.addWidget(ready)
 
         layout.addWidget(BodyLabel(f"当前版本：{result.current}　→　最新版本：{info.version}", container))
+        # 跨版本时明确说明：直接装最新版，不需要逐版本升级。用户看到
+        # 「1.4.0 → 1.5.6」会怀疑中间版本被跳过，这里讲清楚。
+        gap = _version_gap(result.current, info.version)
+        if gap > 1:
+            # 版本号发布密度不固定，不给具体数字，避免误导
+            skip = CaptionLabel(
+                f"本次将直接从 {result.current} 升级到 {info.version}，"
+                "中间版本无需逐个安装——所有改动都包含在这个安装包里。",
+                container,
+            )
+            skip.setWordWrap(True)
+            skip.setStyleSheet(f"color: {WARNING};")
+            layout.addWidget(skip)
         layout.addWidget(CaptionLabel(f"更新通道：{result.route.channel_name}", container))
         layout.addWidget(
             CaptionLabel(f"完整性校验：SHA256（依据 {info.source}）", container)

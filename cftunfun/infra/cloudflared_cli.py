@@ -410,14 +410,13 @@ class CloudflaredCli:
             choice = None
 
         if choice is not None and choice.available:
+            # 首选是会话固定的通道，失败再按 candidates() 顺序兜底
             attempts = [
-                resolve_url(url, choice.use_mirror, choice.mirror_prefix),
+                resolve_url(url, use_mirror, prefix)
+                for _label, use_mirror, prefix in choice.candidates()
             ]
-            # 首选失败时用另一个通道兜底，而不是直接放弃
-            for use_mirror, prefix in ((not choice.use_mirror, None), (True, None)):
-                candidate = resolve_url(url, use_mirror, prefix)
-                if candidate not in attempts:
-                    attempts.append(candidate)
+            if not attempts:
+                attempts = [resolve_url(url, choice.use_mirror, choice.mirror_prefix)]
             self.log_bus.info(f"下载通道：{choice.channel_name}")
         else:
             attempts = [resolve_url(url, True, None)]

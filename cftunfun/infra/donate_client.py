@@ -76,30 +76,50 @@ class DonateService:
             getattr(self.log_bus, level, self.log_bus.info)(text)
 
     def _route(self, cancel: threading.Event | None):
-        """探测并缓存通道选择，避免每次请求都重新探测。"""
+        """取本会话固定的通道（启动时已探测），不再自己重探。
+
+        原来这里独立缓存一份探测结果，可能和更新检查用到的通道不一致——
+        同一份数据走两条路，日志对不上，也白白多探一次（约 1.4s）。
+        """
         if self._route_choice is None:
             try:
-                from .net_probe import probe_channels
+                from .net_probe import session_route
 
-                self._route_choice = probe_channels(cancel=cancel)
+                self._route_choice = session_route(cancel=cancel)
             except Exception:
                 self._route_choice = None
         return self._route_choice
 
     def _fetch_bytes(self, url: str, cancel: threading.Event | None = None) -> bytes:
+        """按会话通道下载；首选失败就换下一个通道。
+
+        打赏图/名单都是小文件，但国内直连 raw.githubusercontent.com 常被 TLS
+        拦截——所以必须逐通道回退，不能试一次就报「未能刷新」。
+        """
         choice = self._route(cancel)
         if choice is None:
-            # 探测异常时优先镜像（国内更可能可用）
-            target = resolve_url(url, True, None)
+            candidates = [(url, True, None)]
         else:
-            target = resolve_url(url, choice.use_mirror, choice.mirror_prefix)
-        response = requests.get(target, timeout=TIMEOUT, stream=True)
-        try:
-            if response.status_code != 200:
-                raise OSError(f"HTTP {response.status_code}")
-            return response.content
-        finally:
-            response.close()
+            candidates = [
+                (url, use_mirror, prefix)
+                for _label, use_mirror, prefix in choice.candidates()
+            ]
+
+        errors: list[str] = []
+        for raw_url, use_mirror, prefix in candidates:
+            target = resolve_url(raw_url, use_mirror, prefix)
+            try:
+                response = requests.get(target, timeout=TIMEOUT, stream=True)
+                try:
+                    if response.status_code != 200:
+                        errors.append(f"HTTP {response.status_code}")
+                        continue
+                    return response.content
+                finally:
+                    response.close()
+            except requests.exceptions.RequestException as exc:
+                errors.append(masker.mask(str(exc)))
+        raise OSError("；".join(errors) or "所有通道均不可用")
 
     def load(self, *, cancel: threading.Event | None = None, refresh: bool = True) -> DonateInfo:
         """读取打赏信息：refresh=True 时先尝试从 GitHub 拉取，失败用本地缓存。"""

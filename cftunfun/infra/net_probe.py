@@ -139,7 +139,7 @@ def _probe_one(name: str, url: str, timeout: float, prefix: str = "") -> ProbeRe
         return ProbeResult(name, False, time.monotonic() - start, type(exc).__name__, prefix)
 
 
-def probe_channels(
+def _probe_now(
     *,
     timeout: float = PROBE_TIMEOUT,
     direct_limit: float = DIRECT_LATENCY_LIMIT,
@@ -213,6 +213,62 @@ def probe_channels(
         "直连与所有加速镜像均不可用，请检查网络后重试",
         [direct, *mirrors],
     )
+
+
+# ---- 会话级通道：启动时探测一次，之后整个进程固定复用 ----
+#
+# 一次探测要 1.4s 左右（三个域名并发，取最慢那个），而更新检查、cloudflared
+# 下载、镜像清单、打赏名单各自都会调用 probe_channels——原来每次都重新探，
+# 用户点一次「检查更新」就要等好几秒。这里把结果钉住：首次探测后整个会话
+# 都用同一个通道，下次启动重新探测。
+#
+# 固定通道也带来一个好处：同一会话里所有请求都走同一条路，日志能对上，
+# 不会出现「检查更新用直连、下载却换成镜像」这种前后不一致。
+_session_choice: RouteChoice | None = None
+_session_lock = threading.Lock()
+
+
+def session_route(*, cancel: threading.Event | None = None) -> RouteChoice:
+    """取本会话固定的通道；尚未探测时先探测一次。
+
+    多个线程同时首次调用时只有第一个真正探测，其余等它出结果，
+    避免启动阶段并发拉起多轮探测。
+    """
+    global _session_choice
+    with _session_lock:
+        if _session_choice is None:
+            _session_choice = _probe_now(cancel=cancel)
+        return _session_choice
+
+
+def probe_channels(
+    *,
+    timeout: float = PROBE_TIMEOUT,
+    direct_limit: float = DIRECT_LATENCY_LIMIT,
+    cancel: threading.Event | None = None,
+    fresh: bool = False,
+) -> RouteChoice:
+    """返回通道选择结果。
+
+    默认走会话缓存（启动后只真正探测一次）。`fresh=True` 强制重新探测，
+    用于「用户手动重试」这类明确需要换通道的场景。
+    """
+    if fresh or timeout != PROBE_TIMEOUT or direct_limit != DIRECT_LATENCY_LIMIT:
+        # 自定义阈值说明调用方要的是特例结果，不该被会话缓存污染
+        return _probe_now(timeout=timeout, direct_limit=direct_limit, cancel=cancel)
+    return session_route(cancel=cancel)
+
+
+def warm_up(*, cancel: threading.Event | None = None) -> RouteChoice:
+    """启动时预热通道，让后面的首次请求不必等探测。"""
+    return session_route(cancel=cancel)
+
+
+def reset_session_route() -> None:
+    """清掉会话缓存（测试用；也用于用户手动切换网络后重新探测）。"""
+    global _session_choice
+    with _session_lock:
+        _session_choice = None
 
 
 def resolve_url(url: str, use_mirror: bool, prefix: str | None = None) -> str:
