@@ -98,6 +98,9 @@ jobs:
           TAG="${{ steps.version.outputs.tag }}"
           OUT="mirror"
           mkdir -p "$OUT"
+          # 注意：官方从未发布 cloudflared-windows-arm64.exe（截至 2026.12.2
+          # 只有 386 与 amd64）。Windows on ARM 走 x64 仿真运行 amd64 版本，
+          # 所以客户端会回退官方/镜像的 windows-x64。
           declare -A MAP=(
             ["cloudflared-windows-amd64.exe"]="cloudflared-windows-x64.exe"
             ["cloudflared-windows-arm64.exe"]="cloudflared-windows-arm64.exe"
@@ -117,7 +120,9 @@ jobs:
               echo "::endgroup::"
               continue
             fi
-            mv "$OUT/$src" "$OUT/$dst"
+            if [ "$src" != "$dst" ]; then
+              mv "$OUT/$src" "$OUT/$dst"
+            fi
             sha256sum "$OUT/$dst" | awk '{print $1"  '"$dst"'"}' > "$OUT/$dst.sha256"
             ls -l "$OUT/$dst"
             echo "::endgroup::"

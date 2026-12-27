@@ -56,6 +56,13 @@ class TestAssetNameMapping(unittest.TestCase):
         self.assertEqual(official_asset_name(LIN_ARM), "cloudflared-linux-arm64")
         self.assertEqual(official_asset_name(MAC_ARM), "cloudflared-darwin-arm64.tgz")
 
+    def test_windows_arm64_uses_x64(self):
+        """官方从未发布 windows-arm64；ARM 设备用 x64 版本（Win11 ARM 可仿真）。
+
+        实测 2026.12.2 的资产只有 windows-386 与 windows-amd64。
+        """
+        self.assertEqual(official_asset_name(WIN_ARM), "cloudflared-windows-amd64.exe")
+
     def test_workflow_map_matches_code(self):
         """镜像 workflow 的 MAP 与代码映射表必须一致，否则下载 404。"""
         workflow = (
@@ -137,6 +144,20 @@ class TestPickFallsBackToOfficial(unittest.TestCase):
             asset = mirror.pick(WIN_X64)
         self.assertEqual(asset.source, "mirror")
         self.assertEqual(asset.size, 56006800)
+
+    def test_win_arm64_prefers_x64_mirror_asset(self):
+        mirror = CloudflaredMirror()
+        manifest = MirrorManifest(
+            version="2026.12.2",
+            assets={
+                "cloudflared-windows-x64.exe": MirrorAsset(
+                    name="cloudflared-windows-x64.exe",
+                    url="https://github.com/o/r/releases/download/cloudflared/x.exe",
+                    size=56006800,
+                )
+            },
+        )
+        self.assertIs(manifest.get(WIN_ARM).name, "cloudflared-windows-x64.exe")
 
     def test_falls_back_when_asset_missing(self):
         """镜像里没有当前平台的资产时回退官方，不能让用户装不上。"""

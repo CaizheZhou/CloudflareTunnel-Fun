@@ -59,7 +59,13 @@ class MirrorManifest:
 
     def get(self, info: PlatformInfo) -> MirrorAsset | None:
         name = mirror_asset_name(info)
-        return self.assets.get(name)
+        if name and name in self.assets:
+            return self.assets[name]
+        # Windows on ARM：官方从未发布 arm64 二进制，Windows 11 ARM 可用 x64
+        # 仿真运行 amd64 版本，回退到它比直接失败有用。
+        if info.os_name == "windows" and info.arch == ARCH_ARM64:
+            return self.assets.get("cloudflared-windows-x64.exe")
+        return None
 
 
 def mirror_asset_name(info: PlatformInfo) -> str:
@@ -88,7 +94,10 @@ def mirror_asset_name(info: PlatformInfo) -> str:
 def official_asset_name(info: PlatformInfo) -> str:
     """官方 Release 的资产名，用于镜像不可用时兜底。"""
     if info.os_name == "windows":
-        return f"cloudflared-windows-{info.cloudflared_arch}.exe"
+        # 官方从未发布 windows-arm64；ARM 设备用 x64 版本（Windows 11 ARM
+        # 支持 x64 仿真），否则会拼出一个 404 的资产名。
+        arch = "amd64" if info.arch == ARCH_ARM64 else info.cloudflared_arch
+        return f"cloudflared-windows-{arch}.exe"
     if info.os_name == "macos":
         return f"cloudflared-darwin-{info.cloudflared_arch}.tgz"
     return f"cloudflared-linux-{info.cloudflared_arch}"
