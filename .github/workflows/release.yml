@@ -201,6 +201,9 @@ jobs:
         with:
           name: "CftunFun ${{ github.ref_name }}"
           body_path: dist/release_body.md
-          files: dist/*
+          # 只上传产物与清单；release_body.md 是正文，不作为资产
+          files: |
+            dist/cftunfun-*
+            dist/latest.json
           draft: false
           prerelease: false
