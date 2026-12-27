@@ -111,8 +111,10 @@ class TunnelManagerTab(QWidget):
         outer.addWidget(cloud_card, 1)
 
         local_card = SectionCard("本工具保存的本地隧道记录", "仅这些记录具备 UUID / domain / zone_id，删除时才会精确清理对应的代理 CNAME", self, FluentIcon.FOLDER)
-        self.local_table = QTableWidget(0, 6, self)
-        self.local_table.setHorizontalHeaderLabels(["隧道名", "UUID", "域名", "本地端口", "系统服务", "创建时间"])
+        self.local_table = QTableWidget(0, 7, self)
+        self.local_table.setHorizontalHeaderLabels(
+            ["隧道名", "UUID", "域名", "本地端口", "系统服务", "运行状态", "创建时间"]
+        )
         _style_table(self.local_table)
         self.local_table.cellClicked.connect(self._on_local_selected)
         local_card.body.addWidget(self.local_table)
@@ -134,6 +136,22 @@ class TunnelManagerTab(QWidget):
             self.detail_labels[key] = value
         detail_card.body.addLayout(grid)
         detail_actions = QHBoxLayout()
+        # 本机控制：对选中的本地记录启动 / 停止 / 编辑
+        self.start_btn = PrimaryPushButton(FluentIcon.PLAY, "启动", self)
+        self.start_btn.setFixedHeight(32)
+        self.start_btn.setToolTip("按该记录的域名与端口启动命名隧道（在 GUI 内运行，日志写入底部）")
+        self.start_btn.clicked.connect(self._start_local)
+        detail_actions.addWidget(self.start_btn)
+        self.stop_btn = PushButton(FluentIcon.CANCEL, "停止", self)
+        self.stop_btn.setFixedHeight(32)
+        self.stop_btn.setToolTip("停止本程序内正在运行的命名隧道")
+        self.stop_btn.clicked.connect(self._stop_local)
+        detail_actions.addWidget(self.stop_btn)
+        self.edit_btn = PushButton(FluentIcon.EDIT, "编辑", self)
+        self.edit_btn.setFixedHeight(32)
+        self.edit_btn.setToolTip("修改该记录的域名与本地端口，并同步重写 config.yml")
+        self.edit_btn.clicked.connect(self._edit_local)
+        detail_actions.addWidget(self.edit_btn)
         self.copy_uuid_btn = PushButton(FluentIcon.COPY, "复制 UUID", self)
         self.copy_uuid_btn.setFixedHeight(32)
         self.copy_domain_btn = PushButton(FluentIcon.LINK, "复制域名", self)
@@ -153,9 +171,11 @@ class TunnelManagerTab(QWidget):
         self.copy_cname_btn.clicked.connect(lambda: self._copy_detail("cname", "CNAME 目标"))
         outer.addWidget(detail_card)
 
+        self._selected_record = None
         controller.stateChanged.connect(self._on_state)
         signals.tunnels_changed.connect(self._render_local)
         self._render_local()
+        self._sync_local_buttons()
 
     def _on_state(self, state: OpState) -> None:
         busy = state.value != "idle"
@@ -163,6 +183,20 @@ class TunnelManagerTab(QWidget):
         self.delete_btn.setEnabled(not busy)
         self.refresh_btn.setText("查询中…" if state == OpState.REFRESHING else "刷新云端列表")
         self.delete_btn.setText("删除中…" if state == OpState.DELETING else "删除隧道")
+        self._sync_local_buttons(busy=busy)
+
+    def _sync_local_buttons(self, *, busy: bool | None = None) -> None:
+        """启动/停止/编辑三键的可用性只在这里算，避免多处判断不一致。"""
+        if busy is None:
+            busy = self.ctx.is_busy()
+        record = self._selected_record
+        running_name = self.ctx.services.manager.running_name()
+        self.start_btn.setEnabled(not busy and record is not None)
+        # 只有「正在运行的就是这条」时才允许停止
+        self.stop_btn.setEnabled(
+            not busy and bool(running_name) and record is not None and running_name == record.name
+        )
+        self.edit_btn.setEnabled(not busy and record is not None)
 
     def _on_cloud_selected(self, row: int, _col: int) -> None:
         name = self.cloud_table.item(row, 1).text() if self.cloud_table.columnCount() > 1 and self.cloud_table.item(row, 1) else ""
@@ -174,10 +208,13 @@ class TunnelManagerTab(QWidget):
         if item:
             self.delete_name_edit.setText(item.text())
         uuid_item = self.local_table.item(row, 1)
+        self._selected_record = None
         if uuid_item:
             record = self.ctx.config.find_tunnel_by_uuid(uuid_item.text())
             if record:
+                self._selected_record = record
                 self._show_detail(record)
+        self._sync_local_buttons()
 
     def _show_detail(self, record) -> None:
         values = {
@@ -274,12 +311,14 @@ class TunnelManagerTab(QWidget):
         for record in records:
             row = self.local_table.rowCount()
             self.local_table.insertRow(row)
+            running = self.ctx.services.manager.running_name() == record.name
             values = [
                 record.name,
                 record.uuid,
                 record.domain,
                 str(record.local_port),
                 "是" if record.service_installed else "否",
+                "● 运行中" if running else "未运行",
                 record.created_at,
             ]
             for col, value in enumerate(values):
@@ -313,6 +352,152 @@ class TunnelManagerTab(QWidget):
 
         self.controller.run(OpState.REFRESHING, work, on_success=ok, on_error=err)
 
+    # ---------- 本机隧道控制 ----------
+    def _start_local(self) -> None:
+        record = self._selected_record
+        if record is None:
+            notify_warning(self, "未选择隧道", "请先点选一条本地隧道记录")
+            return
+        if not record.domain or not record.local_port:
+            notify_error(self, "记录不完整", "该记录缺少域名或本地端口，请先「编辑」补全")
+            return
+
+        def work(cancel):
+            return self.ctx.services.manager.start_local(record, cancel=cancel)
+
+        def ok(name: str) -> None:
+            self._render_local()
+            self._sync_local_buttons()
+            notify_success(self, "隧道已启动", f"{name} 已在 GUI 内运行，日志见底部")
+
+        def err(msg: str) -> None:
+            self._sync_local_buttons()
+            notify_error(self, "启动失败", msg)
+
+        started = self.controller.run(OpState.STARTING, work, on_success=ok, on_error=err)
+        if not started:
+            notify_warning(self, "有其它操作正在进行", "请等待当前操作结束后再启动")
+
+    def _stop_local(self) -> None:
+        name = self.ctx.services.manager.running_name()
+        if not name:
+            notify_info(self, "没有正在运行的隧道", "本程序内当前没有运行中的命名隧道")
+            return
+
+        def work(cancel):
+            return self.ctx.services.manager.stop_local(cancel=cancel)
+
+        def ok(stopped: str) -> None:
+            self._render_local()
+            self._sync_local_buttons()
+            notify_info(self, "已停止", f"隧道 {stopped} 已停止")
+
+        def err(msg: str) -> None:
+            self._sync_local_buttons()
+            notify_error(self, "停止失败", msg)
+
+        started = self.controller.run(OpState.STOPPING, work, on_success=ok, on_error=err)
+        if not started:
+            notify_warning(self, "有其它操作正在进行", "请等待当前操作结束后再停止")
+
+    def _edit_local(self) -> None:
+        record = self._selected_record
+        if record is None:
+            notify_warning(self, "未选择隧道", "请先点选一条本地隧道记录")
+            return
+        self._build_edit_box(record).exec()
+
+    def _build_edit_box(self, record):
+        """编辑域名与本地端口的对话框（单独成函数便于离屏渲染验证）。"""
+        box = MessageBox("编辑隧道 " + record.name, "", self.window() or self)
+        box.yesButton.setText("保存")
+        box.cancelButton.setText("取消")
+        box.contentLabel.hide()
+        box.vBoxLayout.removeWidget(box.contentLabel)
+        box.widget.setMaximumWidth(16777215)
+        box.widget.setMaximumHeight(16777215)
+
+        container = QWidget(box.widget)
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(10)
+
+        layout.addWidget(CaptionLabel("隧道名与 UUID 由 cloudflared 分配，此处不可改；保存后同步重写 config.yml。", container))
+
+        layout.addWidget(StrongBodyLabel("域名", container))
+        domain_edit = LineEdit(container)
+        domain_edit.setText(record.domain)
+        domain_edit.setPlaceholderText("例如 dev.example.com")
+        layout.addWidget(domain_edit)
+
+        layout.addWidget(StrongBodyLabel("本地端口", container))
+        port_edit = LineEdit(container)
+        port_edit.setText(str(record.local_port or ""))
+        port_edit.setPlaceholderText("1–65535")
+        layout.addWidget(port_edit)
+
+        layout.addWidget(StrongBodyLabel("Host 请求头（可选）", container))
+        host_edit = LineEdit(container)
+        host_edit.setPlaceholderText("留空表示不覆盖；例如 localhost:8088")
+        layout.addWidget(host_edit)
+
+        running = self.ctx.services.manager.running_name() == record.name
+        if running:
+            warn = CaptionLabel(
+                "该隧道正在运行：新配置需要先「停止」再「启动」才会生效。", container
+            )
+            warn.setWordWrap(True)
+            warn.setStyleSheet(f"color: {WARNING};")
+            layout.addWidget(warn)
+
+        box.vBoxLayout.insertWidget(1, container)
+        box.vBoxLayout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
+        container.setMinimumWidth(460)
+        size = box.widget.sizeHint()
+        box.widget.setMinimumSize(size)
+        box.widget.resize(size)
+
+        def save() -> None:
+            from ...core.validators import (
+                ValidationError,
+                validate_fqdn,
+                validate_host_header,
+                validate_port,
+            )
+
+            try:
+                domain = validate_fqdn(domain_edit.text())
+                port = validate_port(port_edit.text())
+                host = validate_host_header(host_edit.text())
+            except ValidationError as exc:
+                notify_error(self, "输入有误", str(exc))
+                return
+            box.accept()
+            self._apply_edit(record.uuid, domain, port, host)
+
+        box.yesButton.clicked.disconnect()
+        box.yesButton.clicked.connect(save)
+        return box
+
+    def _apply_edit(self, uuid: str, domain: str, port: int, host: str) -> None:
+        def work(cancel):
+            return self.ctx.services.manager.update_local(
+                uuid, domain=domain, local_port=port, host_header=host, cancel=cancel
+            )
+
+        def ok(_record) -> None:
+            self.signals.tunnels_changed.emit()
+            self._render_local()
+            self._sync_local_buttons()
+            notify_success(self, "已保存", f"{domain} → localhost:{port}")
+
+        def err(msg: str) -> None:
+            notify_error(self, "保存失败", msg)
+
+        started = self.controller.run(OpState.REFRESHING, work, on_success=ok, on_error=err)
+        if not started:
+            notify_warning(self, "有其它操作正在进行", "请等待当前操作结束后再保存")
+
     def _delete(self) -> None:
         name = self.delete_name_edit.text().strip()
         if not name:
@@ -330,7 +515,7 @@ class TunnelManagerTab(QWidget):
                 f"目标隧道：{name}\n\n该隧道无本工具保存的本地记录，仍会尝试删除隧道，"
                 "但无法自动定位并清理对应 DNS 记录，请删除后手工核查 DNS；不会按域名猜测删除任何记录。"
             )
-        box = MessageBox("确认删除隧道", content, self)
+        box = MessageBox("确认删除隧道", content, self.window() or self)
         box.yesButton.setText("确认删除")
         box.cancelButton.setText("取消")
         if not box.exec():

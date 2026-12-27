@@ -33,6 +33,88 @@ class TunnelManagerService:
             self.ctx.log_bus.error(str(exc))
             raise
 
+    # ---------- 本机隧道控制 ----------
+    def running_name(self) -> str:
+        """当前在本程序内运行的命名隧道名；没有则空串。"""
+        return self.ctx.named_tunnel_name if self.ctx.named_process is not None else ""
+
+    def start_local(self, record: TunnelRecord, *, cancel: threading.Event | None = None) -> str:
+        """在本程序内启动某条本地记录的命名隧道。
+
+        先按记录的 domain / local_port 重写 config.yml（记录可能被编辑过），
+        再 `cloudflared tunnel run <name>`。已有别的命名隧道在跑时先停掉——
+        两条命名隧道共用同一个 config.yml，同时跑必然互相踩。
+        """
+        cancel = cancel or self.ctx.global_cancel
+        binary = self.ctx.require_binary()
+        if not record.uuid:
+            raise RuntimeError("该记录缺少 UUID，无法启动；请重新创建命名隧道")
+
+        current = self.ctx.named_process
+        if current is not None:
+            if self.ctx.named_tunnel_name == record.name:
+                return record.name
+            self.ctx.log_bus.info(
+                f"停止正在运行的命名隧道 {self.ctx.named_tunnel_name}，切换为 {record.name}"
+            )
+            current.stop()
+            self.ctx.named_process = None
+            self.ctx.named_tunnel_name = ""
+
+        self.ctx.cli.write_config(record.uuid, record.domain, record.local_port)
+        self.ctx.named_process = self.ctx.cli.run_named_tunnel(binary, record.name)
+        self.ctx.named_tunnel_name = record.name
+        self.ctx.log_bus.ok(
+            f"命名隧道 {record.name} 已在 GUI 内启动（{record.domain} → localhost:{record.local_port}）"
+        )
+        return record.name
+
+    def stop_local(self, *, cancel: threading.Event | None = None) -> str:
+        """停止本程序内运行的命名隧道，返回被停止的隧道名。"""
+        name = self.ctx.named_tunnel_name
+        proc = self.ctx.named_process
+        if proc is None:
+            return ""
+        self.ctx.log_bus.info(f"正在停止 GUI 内命名隧道：{name}")
+        proc.stop()
+        self.ctx.named_process = None
+        self.ctx.named_tunnel_name = ""
+        self.ctx.log_bus.ok(f"命名隧道 {name} 已停止")
+        return name
+
+    def update_local(
+        self,
+        uuid: str,
+        *,
+        domain: str,
+        local_port: int,
+        host_header: str = "",
+        cancel: threading.Event | None = None,
+    ) -> TunnelRecord:
+        """编辑本地记录的域名 / 本地端口，并同步重写 config.yml。
+
+        只改本工具保存的元数据与本地 config.yml——云端 ingress 由 cloudflared
+        读取本地配置决定，所以改完重启隧道即生效，不需要动 API。
+        若该隧道正在运行，改完必须重启才会用上新配置。
+        """
+        cancel = cancel or self.ctx.global_cancel
+        record = self.ctx.config.find_tunnel_by_uuid(uuid)
+        if record is None:
+            raise RuntimeError("本地记录不存在（可能已被删除），请刷新后重试")
+
+        record.domain = domain
+        record.local_port = local_port
+        self.ctx.config.add_tunnel(record)
+        self.ctx.cli.write_config(record.uuid, record.domain, record.local_port, host_header)
+        self.ctx.log_bus.ok(
+            f"本地记录 {record.name} 已更新：{record.domain} → localhost:{record.local_port}"
+        )
+        if self.ctx.named_tunnel_name == record.name:
+            self.ctx.log_bus.warn(
+                f"隧道 {record.name} 正在运行，新配置需要停止后重新启动才会生效"
+            )
+        return record
+
     def delete(self, name: str, *, cancel: threading.Event | None = None) -> None:
         """按名称删除：分支 A 精确 CNAME → 隧道 → 元数据；分支 B 仅删隧道并提示 DNS 边界。"""
         cancel = cancel or self.ctx.global_cancel
