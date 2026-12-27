@@ -28,6 +28,7 @@ from .log_panel import BottomPanel
 from .settings_tab import SettingsTab
 from .signals import AppSignals
 from .tabs.account_tab import AccountTab
+from .tabs.home_tab import HomeTab
 from .tabs.named_tunnel_tab import NamedTunnelTab
 from .tabs.quick_tunnel_tab import QuickTunnelTab
 from .tabs.tunnel_manager_tab import TunnelManagerTab
@@ -58,6 +59,7 @@ class MainWindow(FluentWindow):
         self.navigationInterface.setExpandWidth(220)
         self.navigationInterface.setMinimumExpandWidth(220)
 
+        self.home_tab = HomeTab(ctx, self.controller, self.signals, self)
         self.quick_tab = QuickTunnelTab(ctx, self.controller, self.signals, self)
         self.named_tab = NamedTunnelTab(ctx, self.controller, self.signals, self)
         self.account_tab = AccountTab(ctx, self.controller, self.signals, self)
@@ -65,9 +67,10 @@ class MainWindow(FluentWindow):
         self.settings_tab = SettingsTab(ctx, self.controller, self.signals, self)
         self.about_tab = AboutTab(ctx, self.controller, self.signals, self)
 
-        for tab in (self.quick_tab, self.named_tab, self.account_tab, self.manager_tab, self.settings_tab, self.about_tab):
+        for tab in (self.home_tab, self.quick_tab, self.named_tab, self.account_tab, self.manager_tab, self.settings_tab, self.about_tab):
             self._wrap_scrollable(tab)
 
+        self.addSubInterface(self.home_tab, FluentIcon.HOME, "首页")
         self.addSubInterface(self.quick_tab, FluentIcon.CLOUD, "快速隧道")
         self.addSubInterface(self.named_tab, FluentIcon.LINK, "命名隧道与域名绑定")
         self.addSubInterface(self.account_tab, FluentIcon.CERTIFICATE, "账号与凭据")
@@ -75,6 +78,9 @@ class MainWindow(FluentWindow):
         self.addSubInterface(self.settings_tab, FluentIcon.SETTING, "设置")
         self.addSubInterface(self.about_tab, FluentIcon.INFO, "关于")
         self.navigationInterface.expand(useAni=False)
+
+        # 首页的快捷入口靠这个回调跳转，避免首页直接依赖 MainWindow 类型
+        self.home_tab.on_navigate = self._navigate_by_key
 
         self.bottom_panel = BottomPanel(ctx, self.controller, self)
         self.bottom_panel.about_btn.clicked.connect(lambda: self.switchTo(self.about_tab))
@@ -135,9 +141,28 @@ class MainWindow(FluentWindow):
             return
         self.about_tab.update_panel.check(silent=True)
 
+    def _navigate_by_key(self, key: str) -> None:
+        """首页快捷入口的跳转：key → 页面。
+
+        用 key 而不是直接传 widget，是为了让首页不必持有各页面的引用。
+        """
+        targets = {
+            "home": self.home_tab,
+            "quick": self.quick_tab,
+            "named": self.named_tab,
+            "account": self.account_tab,
+            "manager": self.manager_tab,
+            "settings": self.settings_tab,
+            "about": self.about_tab,
+        }
+        target = targets.get(key)
+        if target is not None:
+            self.switchTo(target)
+
     def _on_theme_changed(self, _palette) -> None:
         """主题切换后刷新自定义样式（Mica 与 Fluent 控件由 setTheme 处理）。"""
         for tab in (
+            self.home_tab,
             self.quick_tab,
             self.named_tab,
             self.account_tab,
