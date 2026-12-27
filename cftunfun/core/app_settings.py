@@ -18,6 +18,8 @@ DEFAULTS: dict[str, Any] = {
     "close_to_tray": False,  # 关闭窗口时最小化到托盘
     "default_port": 8088,  # 快速隧道默认端口
     "check_port_before_start": True,  # 启动前检测本地端口是否有服务监听
+    "check_update_on_startup": True,  # 启动时静默检查更新
+    "skipped_version": "",  # 用户选择「跳过此版本」时记录
 }
 
 
@@ -32,6 +34,9 @@ def _coerce(key: str, value: object) -> Any:
         except (TypeError, ValueError):
             return default
         return number if 1 <= number <= 65535 else default
+    if isinstance(default, str):
+        text = "" if value is None else str(value)
+        return text[:64]
     return value
 
 

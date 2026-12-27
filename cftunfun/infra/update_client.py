@@ -1,0 +1,276 @@
+"""GitHub Release 更新客户端：查询最新版、下载资产、强制校验。
+
+安全约束（不可协商）：
+  * 仅 HTTPS；
+  * 只接受仓库自己的 Release 资产，且只下载白名单文件名；
+  * 下载后必须同时通过 **SHA256 校验** 与 **字节数校验**，任一不符即删除临时文件并报错；
+  * 校验依据来自 latest.json 清单（CI 生成）；清单缺失时回退 GitHub API 的
+    `digest` 字段；两者都缺失 → 拒绝安装（不「无校验直接装」）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import requests
+
+from ..core.secret_masker import masker
+from ..core.version import is_newer, normalize
+from .net_probe import RouteChoice, probe_channels, resolve_url
+
+REPO = "CaizheZhou/CloudflareTunnel-Fun"
+API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
+MANIFEST_NAME = "latest.json"
+EXE_NAME = "cftunfun.exe"
+ALLOWED_ASSETS = {EXE_NAME, f"{EXE_NAME}.sha256", MANIFEST_NAME}
+
+CONNECT_TIMEOUT = 6.0
+READ_TIMEOUT = 30.0
+CHUNK = 65536
+
+
+class UpdateError(RuntimeError):
+    """更新流程中的任何失败（网络、清单、校验、文件）。"""
+
+
+class ChecksumError(UpdateError):
+    """下载内容与清单不符——必须视为安全事件，禁止继续安装。"""
+
+
+@dataclass
+class UpdateInfo:
+    version: str
+    notes: str = ""
+    exe_url: str = ""
+    exe_size: int = 0
+    sha256: str = ""
+    page_url: str = ""
+    channel: str = ""
+    source: str = "manifest"
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    def is_newer_than(self, local: str) -> bool:
+        return is_newer(self.version, local)
+
+
+def _request(url: str, *, cancel: threading.Event | None, stream: bool = False) -> requests.Response:
+    if not url.startswith("https://"):
+        raise UpdateError("仅允许通过 HTTPS 访问更新源")
+    if cancel is not None and cancel.is_set():
+        raise UpdateError("操作已取消")
+    try:
+        response = requests.get(
+            url,
+            timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+            stream=stream,
+            headers={"Accept": "application/json, application/octet-stream"},
+        )
+    except requests.exceptions.Timeout as exc:
+        raise UpdateError("更新源请求超时，请检查网络") from exc
+    except requests.exceptions.RequestException as exc:
+        raise UpdateError(f"更新源请求失败：{masker.mask(str(exc))}") from exc
+    if response.status_code == 404:
+        response.close()
+        raise UpdateError("未找到 Release（仓库可能尚无正式发布）")
+    if response.status_code >= 400:
+        status = response.status_code
+        response.close()
+        raise UpdateError(f"更新源返回 HTTP {status}")
+    return response
+
+
+def _parse_manifest(data: dict[str, Any], page_url: str, channel: str) -> UpdateInfo:
+    """解析 latest.json 清单，字段缺失或非法直接报错（不猜测）。"""
+    if not isinstance(data, dict):
+        raise UpdateError("清单格式非法：顶层不是对象")
+    version = str(data.get("version", "")).strip()
+    if not version:
+        raise UpdateError("清单缺少 version 字段")
+    exe = data.get("assets", {}).get(EXE_NAME) if isinstance(data.get("assets"), dict) else None
+    if not isinstance(exe, dict):
+        raise UpdateError(f"清单缺少 assets.{EXE_NAME}")
+    sha = str(exe.get("sha256", "")).strip().lower()
+    size = exe.get("size", 0)
+    url = str(exe.get("url", "")).strip()
+    if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+        raise UpdateError("清单中的 SHA256 格式非法")
+    if not isinstance(size, int) or size <= 0:
+        raise UpdateError("清单中的文件大小非法")
+    if not url.startswith("https://"):
+        raise UpdateError("清单中的下载地址必须是 HTTPS")
+    return UpdateInfo(
+        version=normalize(version),
+        notes=str(data.get("notes", "") or ""),
+        exe_url=url,
+        exe_size=size,
+        sha256=sha,
+        page_url=page_url,
+        channel=channel,
+        source="manifest",
+        raw=data,
+    )
+
+
+def _info_from_api(data: dict[str, Any], channel: str) -> UpdateInfo:
+    """回退路径：从 GitHub API 的 release JSON 取资产信息。"""
+    if not isinstance(data, dict):
+        raise UpdateError("Release 响应格式非法")
+    tag = str(data.get("tag_name", "")).strip()
+    if not tag:
+        raise UpdateError("Release 响应缺少 tag_name")
+    assets = data.get("assets") if isinstance(data.get("assets"), list) else []
+    exe_asset = next((a for a in assets if isinstance(a, dict) and a.get("name") == EXE_NAME), None)
+    if exe_asset is None:
+        raise UpdateError(f"Release 中没有 {EXE_NAME} 资产")
+    digest = str(exe_asset.get("digest", "") or "")
+    sha = digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else ""
+    size = int(exe_asset.get("size", 0) or 0)
+    url = str(exe_asset.get("browser_download_url", "") or "")
+    if len(sha) != 64 or size <= 0 or not url.startswith("https://"):
+        # 缺少可信校验信息 → 明确拒绝，不提供「无校验安装」
+        raise UpdateError(
+            "Release 未提供可用的 SHA256 摘要，出于安全考虑拒绝自动更新；"
+            "请到 Release 页面手动下载并用 cftunfun.exe.sha256 校验"
+        )
+    return UpdateInfo(
+        version=normalize(tag),
+        notes=str(data.get("body", "") or ""),
+        exe_url=url,
+        exe_size=size,
+        sha256=sha,
+        page_url=str(data.get("html_url", "") or ""),
+        channel=channel,
+        source="github-api",
+        raw=data,
+    )
+
+
+class ReleaseClient:
+    """查询与下载 Release 资产。"""
+
+    def __init__(self, log_bus=None) -> None:
+        self.log_bus = log_bus
+        self.route: RouteChoice | None = None
+
+    def _log(self, level: str, text: str) -> None:
+        if self.log_bus is None:
+            return
+        getattr(self.log_bus, level, self.log_bus.info)(text)
+
+    def probe(self, *, cancel: threading.Event | None = None) -> RouteChoice:
+        """探测通道并记录选择原因。"""
+        choice = probe_channels(cancel=cancel)
+        self.route = choice
+        for probe in choice.probes:
+            (self._log("info", f"更新通道探测：{probe.label}"))
+        if choice.available:
+            self._log("info", f"更新通道：{choice.channel_name}（{choice.reason}）")
+        else:
+            self._log("warn", choice.reason)
+        return choice
+
+    def fetch_latest(self, *, cancel: threading.Event | None = None) -> UpdateInfo:
+        """获取最新版本信息：优先 latest.json 清单，回退 GitHub API。"""
+        choice = self.route or self.probe(cancel=cancel)
+        if not choice.available:
+            raise UpdateError(choice.reason)
+
+        # 主路径：Release 页面同目录的 latest.json
+        manifest_url = resolve_url(
+            f"https://github.com/{REPO}/releases/latest/download/{MANIFEST_NAME}",
+            choice.use_mirror,
+        )
+        try:
+            response = _request(manifest_url, cancel=cancel)
+            try:
+                data = response.json()
+            finally:
+                response.close()
+            info = _parse_manifest(
+                data,
+                page_url=f"https://github.com/{REPO}/releases",
+                channel=choice.channel_name,
+            )
+            self._log("info", f"已从 latest.json 读取版本 {info.version}")
+            return info
+        except (UpdateError, ValueError) as exc:
+            self._log("warn", f"latest.json 不可用（{exc}），回退 GitHub API")
+
+        api_url = resolve_url(API_LATEST, choice.use_mirror)
+        response = _request(api_url, cancel=cancel)
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise UpdateError("Release API 返回的不是合法 JSON") from exc
+        finally:
+            response.close()
+        return _info_from_api(data, choice.channel_name)
+
+    def download(
+        self,
+        info: UpdateInfo,
+        target: Path,
+        *,
+        cancel: threading.Event | None = None,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> Path:
+        """下载并校验，返回最终路径。校验失败抛 ChecksumError 且不留残留文件。"""
+        choice = self.route or self.probe(cancel=cancel)
+        url = resolve_url(info.exe_url, choice.use_mirror)
+        self._log("info", f"开始下载 {info.version}（{choice.channel_name}）")
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(target.suffix + ".part")
+        digest = hashlib.sha256()
+        written = 0
+        try:
+            response = _request(url, cancel=cancel, stream=True)
+            try:
+                with open(tmp, "wb") as handle:
+                    for chunk in response.iter_content(CHUNK):
+                        if cancel is not None and cancel.is_set():
+                            raise UpdateError("下载已取消")
+                        if not chunk:
+                            continue
+                        handle.write(chunk)
+                        digest.update(chunk)
+                        written += len(chunk)
+                        if on_progress is not None:
+                            on_progress(written, info.exe_size)
+                        # 超过声明大小说明清单与内容不符，立即中止
+                        if info.exe_size and written > info.exe_size:
+                            raise ChecksumError(
+                                f"下载内容超过清单声明大小（>{info.exe_size} 字节），已中止"
+                            )
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            finally:
+                response.close()
+        except (UpdateError, ChecksumError):
+            tmp.unlink(missing_ok=True)
+            raise
+        except requests.exceptions.RequestException as exc:
+            tmp.unlink(missing_ok=True)
+            raise UpdateError(f"下载中断：{masker.mask(str(exc))}") from exc
+        except OSError as exc:
+            tmp.unlink(missing_ok=True)
+            raise UpdateError(f"写入临时文件失败：{exc}") from exc
+
+        # ---- 强制校验 ----
+        actual = digest.hexdigest()
+        if info.exe_size and written != info.exe_size:
+            tmp.unlink(missing_ok=True)
+            raise ChecksumError(f"大小不符：期望 {info.exe_size} 字节，实际 {written} 字节")
+        if actual != info.sha256.lower():
+            tmp.unlink(missing_ok=True)
+            raise ChecksumError(
+                f"SHA256 校验失败：期望 {info.sha256}，实际 {actual}；文件已删除，未做任何安装"
+            )
+        os.replace(tmp, target)
+        self._log("ok", f"下载完成并通过 SHA256 校验：{target}")
+        return target

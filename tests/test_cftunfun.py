@@ -356,5 +356,258 @@ class TestSingleInstanceLockPath(unittest.TestCase):
         self.assertNotEqual(Path(path).parent, Path(tempfile.gettempdir()))
 
 
+class TestVersion(unittest.TestCase):
+    def test_parse_and_normalize(self):
+        from cftunfun.core.version import normalize, parse_version
+
+        self.assertEqual(parse_version("1.2.3")[0], (1, 2, 3, 0))
+        self.assertEqual(parse_version("v1.2.3")[0], (1, 2, 3, 0))
+        self.assertEqual(parse_version("1.2.3.4")[0], (1, 2, 3, 4))
+        self.assertEqual(normalize("v1.3.0"), "1.3.0")
+        self.assertEqual(normalize("1.3.0"), "1.3.0")
+
+    def test_invalid_version_raises(self):
+        from cftunfun.core.version import VersionParseError, parse_version
+
+        for bad in ("", "abc", "v", "1.x.3"):
+            with self.assertRaises(VersionParseError):
+                parse_version(bad)
+
+    def test_is_newer(self):
+        from cftunfun.core.version import is_newer
+
+        self.assertTrue(is_newer("1.3.0", "1.2.0"))
+        self.assertTrue(is_newer("v1.2.1", "1.2.0"))
+        self.assertFalse(is_newer("1.2.0", "1.2.0"))
+        self.assertFalse(is_newer("1.1.9", "1.2.0"))
+        # 预发布低于同号正式版
+        self.assertTrue(is_newer("1.2.0", "1.2.0-beta.1"))
+        self.assertFalse(is_newer("1.2.0-beta.1", "1.2.0"))
+        # 无法解析时不误报可更新
+        self.assertFalse(is_newer("garbage", "1.2.0"))
+        self.assertFalse(is_newer("1.3.0", "garbage"))
+
+
+class TestManifestParsing(unittest.TestCase):
+    def _valid(self) -> dict:
+        return {
+            "schema": 1,
+            "version": "1.3.0",
+            "notes": "测试说明",
+            "assets": {
+                "cftunfun.exe": {
+                    "size": 1234,
+                    "sha256": "a" * 64,
+                    "url": "https://github.com/o/r/releases/download/v1.3.0/cftunfun.exe",
+                }
+            },
+        }
+
+    def test_valid_manifest(self):
+        from cftunfun.infra.update_client import _parse_manifest
+
+        info = _parse_manifest(self._valid(), "https://example", "直连")
+        self.assertEqual(info.version, "1.3.0")
+        self.assertEqual(info.exe_size, 1234)
+        self.assertEqual(info.sha256, "a" * 64)
+        self.assertEqual(info.source, "manifest")
+
+    def test_rejects_missing_version(self):
+        from cftunfun.infra.update_client import UpdateError, _parse_manifest
+
+        data = self._valid()
+        del data["version"]
+        with self.assertRaises(UpdateError):
+            _parse_manifest(data, "", "直连")
+
+    def test_rejects_bad_sha256(self):
+        from cftunfun.infra.update_client import UpdateError, _parse_manifest
+
+        data = self._valid()
+        data["assets"]["cftunfun.exe"]["sha256"] = "xyz"
+        with self.assertRaises(UpdateError):
+            _parse_manifest(data, "", "直连")
+
+    def test_rejects_bad_size(self):
+        from cftunfun.infra.update_client import UpdateError, _parse_manifest
+
+        data = self._valid()
+        data["assets"]["cftunfun.exe"]["size"] = 0
+        with self.assertRaises(UpdateError):
+            _parse_manifest(data, "", "直连")
+
+    def test_rejects_non_https_url(self):
+        from cftunfun.infra.update_client import UpdateError, _parse_manifest
+
+        data = self._valid()
+        data["assets"]["cftunfun.exe"]["url"] = "http://insecure/cftunfun.exe"
+        with self.assertRaises(UpdateError):
+            _parse_manifest(data, "", "直连")
+
+    def test_api_without_digest_is_refused(self):
+        from cftunfun.infra.update_client import UpdateError, _info_from_api
+
+        data = {
+            "tag_name": "v1.3.0",
+            "assets": [
+                {
+                    "name": "cftunfun.exe",
+                    "size": 100,
+                    "browser_download_url": "https://github.com/o/r/download/cftunfun.exe",
+                }
+            ],
+        }
+        # 没有 digest → 拒绝自动更新，不允许「无校验安装」
+        with self.assertRaises(UpdateError):
+            _info_from_api(data, "直连")
+
+    def test_api_with_digest(self):
+        from cftunfun.infra.update_client import _info_from_api
+
+        data = {
+            "tag_name": "v1.3.0",
+            "body": "notes",
+            "html_url": "https://github.com/o/r/releases/tag/v1.3.0",
+            "assets": [
+                {
+                    "name": "cftunfun.exe",
+                    "size": 100,
+                    "digest": "sha256:" + "b" * 64,
+                    "browser_download_url": "https://github.com/o/r/download/cftunfun.exe",
+                }
+            ],
+        }
+        info = _info_from_api(data, "加速镜像")
+        self.assertEqual(info.version, "1.3.0")
+        self.assertEqual(info.sha256, "b" * 64)
+        self.assertEqual(info.source, "github-api")
+
+
+class TestDownloadChecksum(unittest.TestCase):
+    """校验失败必须删除文件并抛 ChecksumError——这是安全红线。"""
+
+    def _client_with_bytes(self, payload: bytes):
+        from cftunfun.infra.update_client import ReleaseClient
+
+        client = ReleaseClient()
+
+        class _Resp:
+            status_code = 200
+
+            def iter_content(self, size):
+                for i in range(0, len(payload), size):
+                    yield payload[i : i + size]
+
+            def close(self):
+                pass
+
+        # 替换模块级 _request（download 内部直接调用它），避免真实网络请求
+        import cftunfun.infra.update_client as uc
+
+        self._orig_request = uc._request
+        uc._request = lambda *a, **kw: _Resp()  # type: ignore[assignment]
+        self.addCleanup(lambda: setattr(uc, "_request", self._orig_request))
+
+        client.route = type(
+            "R", (), {"use_mirror": False, "available": True, "channel_name": "直连", "reason": ""}
+        )()
+        return client
+
+    def test_hash_mismatch_rejected_and_file_removed(self):
+        from cftunfun.infra.update_client import ChecksumError, UpdateInfo
+
+        payload = b"malicious-content"
+        client = self._client_with_bytes(payload)
+        info = UpdateInfo(
+            version="1.3.0",
+            exe_url="https://github.com/o/r/cftunfun.exe",
+            exe_size=len(payload),
+            sha256="0" * 64,  # 故意错误
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cftunfun.exe.new"
+            with self.assertRaises(ChecksumError):
+                client.download(info, target)
+            self.assertFalse(target.exists(), "校验失败后不得留下目标文件")
+            self.assertFalse(
+                target.with_suffix(target.suffix + ".part").exists(), "临时文件也必须清理"
+            )
+
+    def test_size_mismatch_rejected(self):
+        from cftunfun.infra.update_client import ChecksumError, UpdateInfo
+        import hashlib
+
+        payload = b"12345"
+        client = self._client_with_bytes(payload)
+        info = UpdateInfo(
+            version="1.3.0",
+            exe_url="https://github.com/o/r/cftunfun.exe",
+            exe_size=999,  # 声明大小与实际不符
+            sha256=hashlib.sha256(payload).hexdigest(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cftunfun.exe.new"
+            with self.assertRaises(ChecksumError):
+                client.download(info, target)
+            self.assertFalse(target.exists())
+
+    def test_oversize_rejected(self):
+        from cftunfun.infra.update_client import ChecksumError, UpdateInfo
+
+        payload = b"x" * 100
+        client = self._client_with_bytes(payload)
+        info = UpdateInfo(
+            version="1.3.0",
+            exe_url="https://github.com/o/r/cftunfun.exe",
+            exe_size=10,  # 实际内容超出声明
+            sha256="0" * 64,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cftunfun.exe.new"
+            with self.assertRaises(ChecksumError):
+                client.download(info, target)
+            self.assertFalse(target.exists())
+
+    def test_correct_hash_succeeds(self):
+        from cftunfun.infra.update_client import UpdateInfo
+        import hashlib
+
+        payload = b"legit-binary"
+        digest = hashlib.sha256(payload).hexdigest()
+        client = self._client_with_bytes(payload)
+        info = UpdateInfo(
+            version="1.3.0",
+            exe_url="https://github.com/o/r/cftunfun.exe",
+            exe_size=len(payload),
+            sha256=digest,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cftunfun.exe.new"
+            result = client.download(info, target)
+            self.assertEqual(result, target)
+            self.assertTrue(target.exists())
+            self.assertEqual(target.read_bytes(), payload)
+
+
+class TestNetProbe(unittest.TestCase):
+    def test_resolve_url_mirror_only_for_github(self):
+        from cftunfun.infra.net_probe import MIRROR_PREFIX, resolve_url
+
+        gh = "https://github.com/o/r/releases/download/v1/cftunfun.exe"
+        self.assertEqual(resolve_url(gh, True), MIRROR_PREFIX + gh)
+        self.assertEqual(resolve_url(gh, False), gh)
+        # 非 GitHub 域名绝不经过第三方镜像
+        other = "https://example.com/file.exe"
+        self.assertEqual(resolve_url(other, True), other)
+
+    def test_route_choice_availability(self):
+        from cftunfun.infra.net_probe import ProbeResult, RouteChoice
+
+        ok = ProbeResult("直连", True, 0.2)
+        bad = ProbeResult("加速镜像", False, 0.0, "超时")
+        self.assertTrue(RouteChoice(ok, bad, False, "", []).available)
+        self.assertFalse(RouteChoice(bad, bad, False, "", []).available)
+
+
 if __name__ == "__main__":
     unittest.main()

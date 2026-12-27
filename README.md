@@ -46,16 +46,42 @@ pyinstaller --noconfirm --clean --onefile --windowed --name cftunfun --icon asse
 - 账号与凭据：cert.pem / 配置文件只读信息、打开本地配置目录、Token 轮换提示。
 - 隧道管理：域名解析检测（判断是否已指向 Cloudflare 网段）、本地记录一键导出 CSV。
 - 设置：关闭最小化到托盘、开机自启动（开启时自动同步开启托盘驻留）、快速隧道默认端口、打开配置目录。
+- 软件更新：从 GitHub Release 检查新版本，国内自动走加速镜像，下载后强制校验 SHA256。
 - 单实例：重复启动时不再弹框，直接把已运行的主窗口唤到前台。
+
+## 自动更新
+
+程序启动时（可在设置页关闭）通过 GitHub Release 检查新版本，也可在「设置 → 软件更新」手动检查。
+
+**网络通道选择**：并发探测「GitHub 直连」与「加速镜像 gh-proxy.com」的延迟：
+
+| 情况 | 选择 |
+| --- | --- |
+| 直连可用且延迟 ≤ 2.5s | 直连 |
+| 直连失败（TLS/超时）或延迟 > 2.5s | 加速镜像 `https://gh-proxy.com/` |
+| 镜像不可用但直连只是慢 | 回退直连 |
+| 两者都不可用 | 明确报错，不假装成功 |
+
+镜像只对 `github.com` / `api.github.com` 域名做前缀拼接，其他域名绝不经过第三方。
+
+**完整性校验（强制，不可跳过）**：
+
+1. Release 附带 `latest.json` 清单（CI 自动生成），含版本、文件大小、SHA256；
+2. 清单缺失时回退 GitHub API 的 `digest` 字段；
+3. 下载过程实时计算 SHA256，同时校验字节数；
+4. **任一不符即删除临时文件并拒绝安装**，报「安全校验失败」；
+5. 若两个来源都没有可信 SHA256，直接拒绝自动更新，提示手动下载并核对 `.sha256`。
+
+**安装方式**：已打包 EXE 会把新版本写为 `cftunfun.exe.new`，退出后由批处理替换并重启；源码运行模式只提示到发布页下载。
 
 ## 目录结构
 
 ```text
 main.py                     # 启动入口（单实例锁 + 本地套接字唤起）
 cftunfun/
-├── core/                   # 零 UI 依赖：模型、校验、脱敏、原子配置、LogBus、路径、端口探测
-├── infra/                  # ProcessRunner、cloudflared CLI、Cloudflare REST API
-├── services/               # 检测安装、授权、快速隧道、命名隧道、隧道管理
+├── core/                   # 零 UI 依赖：模型、校验、脱敏、原子配置、LogBus、路径、端口探测、版本比较
+├── infra/                  # ProcessRunner、cloudflared CLI、Cloudflare REST API、更新客户端、网络探测
+├── services/               # 检测安装、授权、快速隧道、命名隧道、隧道管理、程序更新
 └── ui/                     # Fluent 主窗口、任务控制器、底部状态/日志、六个页面
 tests/test_cftunfun.py      # 核心逻辑单测（unittest）
 ```

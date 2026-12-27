@@ -16,6 +16,7 @@ from qfluentwidgets import (
 from ..core import autostart
 from ..core.validators import ValidationError, validate_port
 from .common import ACCENT, PageHeader, SectionCard, notify_error, notify_info, notify_success
+from .update_dialog import UpdatePanel
 
 
 class SettingsTab(QWidget):
@@ -108,15 +109,54 @@ class SettingsTab(QWidget):
         path_row.addWidget(self.open_dir_btn)
         path_card.body.addLayout(path_row)
         outer.addWidget(path_card)
+
+        # ---- 软件更新 ----
+        update_card = SectionCard(
+            "软件更新",
+            "通过 GitHub Release 检查新版本；国内直连不可用时自动改用加速镜像，下载后强制校验 SHA256",
+            self,
+            FluentIcon.UPDATE,
+        )
+        auto_update_row = QHBoxLayout()
+        auto_update_col = QVBoxLayout()
+        auto_update_col.setSpacing(2)
+        auto_update_col.addWidget(StrongBodyLabel("启动时自动检查更新", update_card.card))
+        au_desc = CaptionLabel("发现新版本时弹窗提示；下载与安装始终需要你确认", update_card.card)
+        au_desc.setWordWrap(True)
+        auto_update_col.addWidget(au_desc)
+        auto_update_row.addLayout(auto_update_col, 1)
+        self.auto_update_switch = SwitchButton(update_card.card)
+        self.auto_update_switch.setOnText("开")
+        self.auto_update_switch.setOffText("关")
+        auto_update_row.addWidget(self.auto_update_switch)
+        update_card.body.addLayout(auto_update_row)
+
+        self.update_panel = UpdatePanel(self.ctx, self.controller, update_card.card)
+        update_card.body.addWidget(self.update_panel)
+        outer.addWidget(update_card)
         outer.addStretch(1)
 
         # 初始化状态
         self._loading = False
         self.tray_switch.setChecked(bool(self.ctx.settings.get("close_to_tray")))
         self.port_edit.setText(str(self.ctx.settings.get("default_port") or 8088))
+        self.auto_update_switch.setChecked(bool(self.ctx.settings.get("check_update_on_startup")))
         self._sync_autostart_ui()
         self.tray_switch.checkedChanged.connect(self._on_tray_changed)
         self.auto_switch.checkedChanged.connect(self._on_autostart_changed)
+        self.auto_update_switch.checkedChanged.connect(self._on_auto_update_changed)
+
+    # ---------- 自动检查更新 ----------
+    def _on_auto_update_changed(self, checked: bool) -> None:
+        if self._loading:
+            return
+        try:
+            self.ctx.settings.set("check_update_on_startup", bool(checked))
+        except OSError as exc:
+            notify_error(self, "保存设置失败", str(exc))
+            self._loading = True
+            self.auto_update_switch.setChecked(not checked)
+            self._loading = False
 
     # ---------- 托盘 ----------
     def _on_tray_changed(self, checked: bool) -> None:

@@ -9,6 +9,7 @@ from .installer_service import InstallerService
 from .named_tunnel_service import NamedTunnelService
 from .quick_tunnel_service import QuickTunnelService
 from .tunnel_manager_service import TunnelManagerService
+from .update_service import UpdateService
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -21,3 +22,4 @@ class ServiceBundle:
         self.quick = QuickTunnelService(ctx)
         self.named = NamedTunnelService(ctx)
         self.manager = TunnelManagerService(ctx)
+        self.update = UpdateService(ctx)

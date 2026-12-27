@@ -86,6 +86,14 @@ class MainWindow(FluentWindow):
             instance.activation_requested.connect(self._on_activation_requested)
 
         QTimer.singleShot(0, self._startup_detect)
+        # 启动后延迟检查更新，避免与启动检测抢占带宽和日志
+        QTimer.singleShot(4000, self._startup_update_check)
+
+    def _startup_update_check(self) -> None:
+        """启动静默检查更新；失败只记日志，不打扰用户。"""
+        if not self.ctx.settings.get("check_update_on_startup"):
+            return
+        self.settings_tab.update_panel.check(silent=True)
 
     def _on_activation_requested(self) -> None:
         """已有实例被再次启动：把窗口提到前台。"""
