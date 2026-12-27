@@ -95,6 +95,6 @@ python -m unittest discover -s tests -v
   可自由使用、修改、分发，但**任何修改后分发或通过网络提供服务的行为都必须公开完整源代码**。
 - **商业授权**：如需闭源集成、SaaS 商用或免除 AGPL 开源义务，须取得著作权人的书面商业授权。
 
-条款说明见 [LICENSE](LICENSE)，AGPL-3.0 全文见 [LICENSE-AGPL-3.0.txt](LICENSE-AGPL-3.0.txt)。
+条款见 [LICENSE](LICENSE)（AGPL-3.0 全文 + 双许可说明），或在线查看 [AGPL-3.0 全文](https://www.gnu.org/licenses/agpl-3.0.html)。
 
 商业授权咨询：<https://github.com/CaizheZhou/CloudflareTunnel-Fun/issues>（请注明「商业授权申请」）。
