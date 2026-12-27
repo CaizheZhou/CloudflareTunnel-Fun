@@ -107,27 +107,29 @@ class TestMultiPathAcquire(unittest.TestCase):
 
 
 class TestNoMultiInstanceOption(unittest.TestCase):
-    """单实例是明确约束：冲突对话框不得提供「保留两者」。"""
+    """单实例是明确约束：冲突对话框不得提供「保留两者」。
+
+    直接读 main.py 源码而不是 import——入口模块会加载 PySide6 与 Qt 插件，
+    Linux CI 缺 libEGL 时 import 会失败，但这条约束是纯文本事实。
+    """
+
+    @staticmethod
+    def _main_source() -> str:
+        main_path = Path(__file__).resolve().parent.parent / "main.py"
+        text = main_path.read_text(encoding="utf-8")
+        start = text.index("def _resolve_conflict")
+        end = text.index("def main()", start)
+        return text[start:end]
 
     def test_main_has_no_multi_instance_button(self):
-        """对话框里不得有第三个按钮（注释里说明「不提供」是允许的）。"""
-        import inspect
-
-        import main as entry
-
-        source = inspect.getsource(entry._resolve_conflict)
-        # 只检查实际创建按钮的代码
+        source = self._main_source()
         self.assertNotIn("multi_btn", source)
         self.assertNotIn('addButton("保留两者"', source)
-        # 按钮数量：只有 restart + quit 两个 addButton 调用
+        # 只有 restart + quit 两个按钮
         self.assertEqual(source.count("box.addButton("), 2)
 
     def test_conflict_dialog_has_two_choices(self):
-        import inspect
-
-        import main as entry
-
-        source = inspect.getsource(entry._resolve_conflict)
+        source = self._main_source()
         self.assertIn("重启当前实例", source)
         self.assertIn("退出", source)
 
